@@ -22,5 +22,9 @@ uint8_t net_fetch(const char *url) BANKED;          // ZF_OK or the error (also 
 // the cover of track i (150x150, big: 480x480) decoded into RAM_G at addr (RGB565): 0 ok, FF no
 // cover, FE too big, FD the FT812 did not finish, else ZF_*
 uint8_t net_cover(uint16_t i, uint32_t addr, uint8_t big) BANKED;
+// the stream of track id (/tracks?id=): 0 ok (stream.url, stream.mirrors of audius.h), else ZF_* / FF
+uint8_t net_stream(const char *id) BANKED;
+// the URL of source k (0 = stream.url, 1.. the mirrors), NULL when there is none; in RAM
+const char *net_source(uint8_t k) BANKED;
 // the record of track i in window 3 (maps its page: PAGE3)
 track_t *track_at(uint16_t i);

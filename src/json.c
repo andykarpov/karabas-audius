@@ -12,6 +12,24 @@ static uint16_t u, hi;              // \u code unit being read, a high surrogate
 static char *dst;                   // the string being read goes here (a key slot or val)
 static uint8_t dmax;                // at most this many bytes
 
+static char *long_buf;              // js_long
+static uint16_t long_max;
+uint16_t js_long_len;
+uint8_t js_long_cut;
+static uint8_t long_next, long_mode;   // the next string value / this one goes to long_buf
+
+void js_long(char *buf, uint16_t max)
+{
+  long_buf = buf;
+  long_max = max;
+}
+
+static void long_put(uint8_t c)
+{
+  if (js_long_len < long_max) long_buf[js_long_len++] = (char)c;
+  else js_long_cut = 1;
+}
+
 // the plain bytes of a string: js_run (jsrun.s on the Z80) copies them to js_rdst while js_rroom
 // lasts (skip mode when it is 0 at the call) and stops before '"' or '\\' or a byte with no room
 char *js_rdst;
@@ -73,6 +91,7 @@ void js_init(js_cb f, js_want w)
   want = w;
   st = S_WS;
   want_key = in_key = 0;
+  long_next = long_mode = 0;
 }
 
 // a byte that does not fit: the value is cut; if the byte continues a character, that character's
@@ -162,9 +181,30 @@ static void take(uint16_t k)
   fn -= k;
 }
 
+static void f_str_long(void)
+{
+  uint8_t c;
+  uint16_t room = long_max - js_long_len;
+  js_rdst = long_buf + js_long_len;
+  js_rroom = room > 255 ? 255 : (uint8_t)room;     // 0: skip mode (the rest is cut)
+  if (!room) js_long_cut = 1;
+  take(js_run(fp, fn));
+  if (room) js_long_len = (uint16_t)(js_rdst - long_buf);
+  if (!fn) return;
+  c = *fp;
+  if (c != '"' && c != '\\') return;   // the piece of 255 is full: on with the next
+  take(1);
+  if (c == '\\') { st = S_ESC; return; }
+  long_buf[js_long_len] = 0;
+  long_mode = 0;
+  st = S_WS;
+  cb(JS_LONG);
+}
+
 static void f_str(void)
 {
   uint8_t c;
+  if (long_mode) { f_str_long(); return; }
   if (!js.cut) {
     if (js.vlen == dmax) { overflow(*fp); take(1); return; }   // a byte with no room
     js_rdst = dst + js.vlen;
@@ -182,7 +222,11 @@ static void f_str(void)
   if (in_key) {
     in_key = 0;
     want_key = 0;
-    if (want && !want()) { sk_depth = sk_str = sk_esc = sk_done = 0; st = S_SKIP; }
+    if (want) {
+      uint8_t w = want();
+      if (!w) { sk_depth = sk_str = sk_esc = sk_done = 0; st = S_SKIP; }
+      long_next = w == 2;
+    }
   } else cb(JS_STRING);
 }
 
@@ -220,16 +264,19 @@ static void f_ws(void)
       value_starts();
       dst = js.val;
       dmax = (uint8_t)(JS_VAL_MAX - 1);
+      if (long_next) { long_mode = 1; js_long_len = 0; js_long_cut = 0; long_buf[0] = 0; }
     }
+    long_next = 0;
     hi = 0;
     st = S_STR;
   } else if (c == ',') want_key = js.depth && !js.arr[js.depth];
   else if (c == ':') want_key = 0;
-  else if (c == '{') { value_starts(); open_c(0); }
-  else if (c == '[') { value_starts(); open_c(1); }
+  else if (c == '{') { long_next = 0; value_starts(); open_c(0); }
+  else if (c == '[') { long_next = 0; value_starts(); open_c(1); }
   else if (c == '}') close_c(0);
   else if (c == ']') close_c(1);
   else {
+    long_next = 0;
     value_starts();
     js.val[js.vlen++] = (char)c;
     st = S_BARE;
@@ -250,7 +297,8 @@ static void f_esc(void)
   case 'u': st = S_HEX; u = 0; ucount = 0; return;
   default: break;                     // " \\ / and anything else: the character itself
   }
-  put_byte(c);
+  if (long_mode) long_put(c);
+  else put_byte(c);
 }
 
 static void f_hex(void)
@@ -262,6 +310,7 @@ static void f_hex(void)
   if (++ucount < 4) return;
   st = S_STR;
   if (u >= 0xD800 && u < 0xDC00) { hi = u; return; }   // wait for the low half
+  if (long_mode) { long_put(u < 0x80 ? (uint8_t)u : '?'); hi = 0; return; }   // URLs: ASCII
   if (u >= 0xDC00 && u < 0xE000) {
     if (!hi) { js.err = 1; return; }
     put_cp(0x10000UL + ((uint32_t)(hi - 0xD800) << 10) + (u - 0xDC00));

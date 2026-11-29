@@ -71,6 +71,9 @@ def track(r, i):
                  'name': words(r, r.randint(1, 12)), 'profile_picture': {'150x150': 'https://pp/x.jpg'},
                  'follower_count': r.randint(0, 99999), 'is_verified': r.random() > 0.5},
         'followee_reposts': [], 'bpm': r.choice([None, 120.5, 98]), 'mood': None,
+        'stream': {'url': 'https://%s/tracks/cidstream/%s?signature=%s' % (
+                       host, cid, ''.join(r.choice('0123456789abcdef%7B22') for _ in range(r.randint(300, 650)))),
+                   'mirrors': ['https://m%d.%s' % (k, host) for k in range(r.randint(0, 4))]},
     }
     keys = list(t)
     r.shuffle(keys)
@@ -95,8 +98,23 @@ def expected(data):
     return lines
 
 
-def run_dump(path, seed):
-    out = subprocess.run([DUMP, path, str(seed)], capture_output=True, check=True).stdout.decode()
+def expected_stream(data):
+    """the lines of expected() with the stream fields (audius_dump FILE SEED s)"""
+    lines = []
+    for line, t in zip(expected(data), [t for t in data['data'] if t['access']['stream'] and
+                                         t['is_streamable'] and t['is_available'] and not t['is_delete']]):
+        st = t.get('stream') or {}
+        url = st.get('url', '')
+        cut = int(len(url) > 639)
+        mir = [m for m in st.get('mirrors', [])][:3]
+        mir = [m for m in mir if len(m) < 48]
+        lines.append('\t'.join([line, str(cut), url[:639]] + mir))
+    return lines
+
+
+def run_dump(path, seed, stream=False):
+    out = subprocess.run([DUMP, path, str(seed)] + (['s'] if stream else []), capture_output=True,
+                         check=True).stdout.decode()
     lines = out.rstrip('\n').split('\n')
     return lines[:-1], lines[-1]
 
@@ -106,11 +124,11 @@ class TestTracks(unittest.TestCase):
         with tempfile.NamedTemporaryFile('wb', suffix='.json', delete=False) as f:
             f.write(text)
         try:
-            want = expected(data)
-            for seed in (0, 1, 7, 12345):
-                got, tail = run_dump(f.name, seed)
-                self.assertEqual(tail, 'count %d err 0' % len(want), 'seed %d' % seed)
-                self.assertEqual(got, want, 'seed %d' % seed)
+            for stream, want in ((False, expected(data)), (True, expected_stream(data))):
+                for seed in (0, 1, 7, 12345):
+                    got, tail = run_dump(f.name, seed, stream)
+                    self.assertEqual(tail, 'count %d err 0' % len(want), 'seed %d' % seed)
+                    self.assertEqual(got, want, 'seed %d stream %d' % (seed, stream))
         finally:
             os.unlink(f.name)
 

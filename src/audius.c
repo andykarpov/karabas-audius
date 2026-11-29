@@ -7,6 +7,10 @@ static track_t cur;
 static track_cb got_cb;
 static uint16_t count;
 static uint8_t in_data, stream_ok, streamable, gone;
+static uint8_t stream_on;
+stream_t stream;
+
+void tracks_stream(uint8_t on) { stream_on = on; }
 
 static void copy(char *d, uint8_t size, const char *s)
 {
@@ -40,12 +44,20 @@ static void on_event(uint8_t ev)
     }
     return;
   }
-  if (!in_data || d < 3 || d > 4) return;
+  if (!in_data || d < 3) return;
+  if (d == 5) {                               // stream.mirrors: an array of "https://host"
+    if (ev == JS_STRING && stream_on && js.key[4][0] == 's' && IS(js.key[5], "mirrors") &&
+        stream.mirrors < MIRRORS && !js.cut && js.vlen < sizeof stream.mirror[0])
+      copy(stream.mirror[stream.mirrors++], sizeof stream.mirror[0], js.val);
+    return;
+  }
+  if (d > 4) return;
   if (ev < JS_STRING) {                       // containers: only a track starts or ends
     if (d != 3 || js.arr[3]) return;
     if (ev == JS_OBJ_START) {
       memset(&cur, 0, sizeof(cur));
       stream_ok = streamable = gone = 0;
+      if (stream_on) { stream.url[0] = 0; stream.mirrors = 0; stream.cut = 0; }
     } else if (ev == JS_OBJ_END) {
       if (stream_ok && streamable && !gone && cur.id[0]) {
         cur.flags |= TF_STREAM;
@@ -87,6 +99,9 @@ static void on_event(uint8_t ev)
       else if (IS(k, "handle")) copy(cur.handle, sizeof cur.handle, js.val);
     }
     break;
+  case 's':
+    if (ev == JS_LONG && IS(js.key[4], "stream") && IS(k, "url")) stream.cut = js_long_cut;
+    break;
   case 'a':
     if (IS(js.key[4], "artwork")) {
       if (IS(k, "150x150") && ev == JS_STRING && !js.cut && js.vlen < sizeof cur.art) {
@@ -115,6 +130,7 @@ static uint8_t want(void)
     case 'p': return IS(k, "play_count");
     case 'u': return IS(k, "user");
     case 'a': return IS(k, "artwork") || IS(k, "access");
+    case 's': return stream_on && IS(k, "stream");
     }
     return 0;
   }
@@ -123,6 +139,7 @@ static uint8_t want(void)
     if (o[0] == 'u') return IS(k, "name") || IS(k, "handle");
     if (o[0] == 'a' && o[1] == 'r') return IS(k, "150x150");
     if (o[0] == 'a') return IS(k, "stream");
+    if (o[0] == 's') return IS(k, "url") ? 2 : IS(k, "mirrors");
   }
   return 0;
 }
@@ -133,6 +150,7 @@ void tracks_begin(track_cb got)
   count = 0;
   in_data = 0;
   js_init(on_event, want);
+  js_long(stream.url, sizeof stream.url - 1);
 }
 
 void tracks_feed(const uint8_t *p, uint16_t n)

@@ -10,15 +10,56 @@ uint16_t track_count;
 #define PIECE 0x4000
 
 static uint8_t json_page;          // the page of the piece being parsed
+static uint8_t only_stream, got_one;   // net_stream: no records, the stream of the track
 
 // the parser calls this with window 3 = the JSON piece; the record goes to its page and the
 // JSON page comes back before the parser goes on
 static void got(const track_t *t)
 {
+  if (only_stream) { got_one = 1; return; }
   if (track_count >= TRACKS_MAX) return;
   memcpy(track_at(track_count), t, sizeof(track_t));
   track_count++;
   PAGE3(json_page);
+}
+
+// ---- the stream of one track: /tracks?id=ID (the same "data" array) parsed for stream.url and
+// stream.mirrors; the list is not touched
+static char src[sizeof stream.url + 48];
+
+uint8_t net_stream(const char *id) BANKED
+{
+  char *p;
+  uint8_t r;
+  strcpy(src, API_BASE "/tracks?id=");
+  p = src + strlen(src);
+  strcpy(p, id);
+  strcat(p, "&" APP_NAME_Q);
+  only_stream = 1;
+  got_one = 0;
+  stream.url[0] = 0;
+  stream.mirrors = 0;
+  tracks_stream(1);
+  r = net_fetch(src);
+  tracks_stream(0);
+  only_stream = 0;
+  if (r) return r;
+  return got_one && stream.url[0] && !stream.cut ? 0 : 0xFF;
+}
+
+// source k: 0 = stream.url, 1.. = a mirror host with the path and query of stream.url; NULL: none
+const char *net_source(uint8_t k) BANKED
+{
+  const char *path;
+  uint8_t slashes = 0;
+  if (!k) return stream.url;
+  if (k > stream.mirrors) return 0;
+  for (path = stream.url; *path; path++)          // the path starts at the third '/'
+    if (*path == '/' && ++slashes == 3) break;
+  if (!*path) return 0;
+  strcpy(src, stream.mirror[k - 1]);
+  strcat(src, path);
+  return src;
 }
 
 #ifdef TEST_JSON
@@ -51,7 +92,7 @@ uint8_t net_fetch(const char *url) BANKED
   uint32_t off = 0, size;
   uint16_t n;
   memset(&fetch, 0, sizeof fetch);
-  track_count = 0;
+  if (!only_stream) track_count = 0;
   if ((r = zf_http_get(url, &h, &size))) {
     fetch.err = r; fetch.step = 1; fetch.status = zf_last_status();
     return r;
