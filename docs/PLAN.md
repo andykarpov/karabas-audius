@@ -98,8 +98,24 @@ pre-buffer for 320 kbit/s. Watch the app size (1,893,424 B of 0x1F0000).
   time; the sound starts ~30 s after Enter on the bench (the ESP GET of the track ~7 s at
   ~12 KB/s, the connect, the 48 KB pre-buffer); some cover hosts (val010.open-audio-validator.com)
   give #B2: the big cover is loaded after the stream now.
-- **Ф5 covers**: HTTP_GET of the JPEG -> RAM_G (`CMD_LOADIMAGE`), 480 for now playing, 150 thumbs
-  in the list, RAM_G budget, null artwork / mirrors.
+- **Ф5 covers** (done, board check 2026-11-30): 150x150 covers in the rows of the list and in the
+  panel, 480x480 on the playing screen.
+  - Hosts: the host of `artwork.150x150` and the hosts of `artwork.mirrors` (19 of 20 trending tracks
+    had a Let's Encrypt host among them) go to a host table (`src/hosts.c`, page #48), the record keeps
+    their indexes. A host that gave a file is tried first, one that failed to open twice is left out
+    (a 4xx / 5xx says nothing of the host: that node lacks the file). The stream sources use the same
+    table (the failing ones last, not left out).
+  - The JPEGs are cached in pages: 32 slots of one page for 150x150 (2-11 KB seen), 4 of 8 pages
+    for 480x480 (12-78 KB seen; the old 64 KB buffer was too small for some), the least recently
+    used slot is reused, keyed by the track id (R keeps them).
+  - RAM_G: the browse screen has the covers of its 8 rows (track i in slot i & 7), the playing screen
+    the 480x480 one, in the same area below the fonts; Tab decodes them again from the cache (about
+    0.5 s a cover). A fetch takes 3-6 s on the bench and the keys wait: the cursor's cover after 20
+    quiet frames, the other rows' after 40; covers in the cache at once.
+  - The ZiFi32 firmware of karabas-go #82 opens the Google Trust Services hosts (GTS Root R4 cross-signed
+    by GlobalSign R1; Korochinskiy PR #6); the mirrors help with the older one.
+  - Found on the way: the JSON parser took the closing quote of a value that filled its buffer at a
+    piece boundary as a byte with no room (the next fields of the track were lost).
 - **Ф6 more of Audius**: search text input, genres, trending by time / genre, a user page by
   handle, playlists; check which endpoints work without auth (no OAuth in v1).
 - **Ф7 release 1.0**: board check (Mini G), Audius API terms and brand rules checked, README
