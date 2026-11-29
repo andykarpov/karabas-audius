@@ -9,6 +9,7 @@ static uint16_t count;
 static uint8_t in_data, stream_ok, streamable, gone;
 static uint8_t stream_on;
 stream_t stream;
+art_mirrors_t art_mirrors;
 
 void tracks_stream(uint8_t on) { stream_on = on; }
 
@@ -45,10 +46,13 @@ static void on_event(uint8_t ev)
     return;
   }
   if (!in_data || d < 3) return;
-  if (d == 5) {                               // stream.mirrors: an array of "https://host"
-    if (ev == JS_STRING && stream_on && js.key[4][0] == 's' && IS(js.key[5], "mirrors") &&
-        stream.mirrors < MIRRORS && !js.cut && js.vlen < sizeof stream.mirror[0])
-      copy(stream.mirror[stream.mirrors++], sizeof stream.mirror[0], js.val);
+  if (d == 5) {                               // stream / artwork.mirrors: arrays of "https://host"
+    if (ev != JS_STRING || js.cut || !IS(js.key[5], "mirrors")) return;
+    if (js.key[4][0] == 's') {
+      if (stream_on && stream.mirrors < MIRRORS && js.vlen < sizeof stream.mirror[0])
+        copy(stream.mirror[stream.mirrors++], sizeof stream.mirror[0], js.val);
+    } else if (IS(js.key[4], "artwork") && art_mirrors.n < MIRRORS && js.vlen < sizeof art_mirrors.host[0])
+      copy(art_mirrors.host[art_mirrors.n++], sizeof art_mirrors.host[0], js.val);
     return;
   }
   if (d > 4) return;
@@ -57,6 +61,7 @@ static void on_event(uint8_t ev)
     if (ev == JS_OBJ_START) {
       memset(&cur, 0, sizeof(cur));
       stream_ok = streamable = gone = 0;
+      art_mirrors.n = 0;
       if (stream_on) { stream.url[0] = 0; stream.mirrors = 0; stream.cut = 0; }
     } else if (ev == JS_OBJ_END) {
       if (stream_ok && streamable && !gone && cur.id[0]) {
@@ -137,7 +142,7 @@ static uint8_t want(void)
   if (d == 4) {
     const char *o = js.key[4];
     if (o[0] == 'u') return IS(k, "name") || IS(k, "handle");
-    if (o[0] == 'a' && o[1] == 'r') return IS(k, "150x150");
+    if (o[0] == 'a' && o[1] == 'r') return IS(k, "150x150") || IS(k, "mirrors");
     if (o[0] == 'a') return IS(k, "stream");
     if (o[0] == 's') return IS(k, "url") ? 2 : IS(k, "mirrors");
   }

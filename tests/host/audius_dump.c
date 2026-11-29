@@ -1,6 +1,6 @@
 // audius_dump FILE [SEED [s]]: (s: also the stream URL and mirrors of each track) the track parser of src/audius.c over FILE, fed in pieces of 1..3000 bytes
 // (random, SEED; 0 = the whole file at once); prints one line per track:
-//   id \t duration \t plays \t flags \t title \t artist \t handle \t genre \t art
+//   id \t duration \t plays \t flags \t title \t artist \t handle \t genre \t art \t art mirrors (spaces)
 // and "count N err E" at the end. tests/test_audius.py compares it with Python's json module.
 #include <stdio.h>
 #include <stdlib.h>
@@ -27,6 +27,8 @@ static void got(const track_t *t)
   put(t->handle); putchar('\t');
   put(t->genre); putchar('\t');
   put(t->art);
+  { uint8_t i; for (i = 0; i < art_mirrors.n; i++) { putchar(i ? ' ' : '\t'); put(art_mirrors.host[i]); } }
+  if (!art_mirrors.n) putchar('\t');
   if (with_stream) {
     uint8_t i;
     printf("\t%u\t", stream.cut);

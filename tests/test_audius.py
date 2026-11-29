@@ -47,7 +47,10 @@ def track(r, i):
         '150x150': 'https://%s/content/%s/150x150.jpg' % (host, cid),
         '480x480': 'https://%s/content/%s/480x480.jpg' % (host, cid),
         '1000x1000': 'https://%s/content/%s/1000x1000.jpg' % (host, cid),
-        'mirrors': ['https://v.monophonic.digital', 'https://creatornode.audius.co']}
+        'mirrors': [r.choice(['https://v.monophonic.digital', 'https://creatornode.audius.co',
+                              'https://audius-creator-15.theblueprint.xyz',
+                              'https://a-very-long-host-name-of-a-content-node.example.org'])
+                    for _ in range(r.randint(0, 5))]}
     t = {
         'access': {'stream': r.random() > 0.1, 'download': r.random() > 0.5},
         'artwork': art,
@@ -67,7 +70,7 @@ def track(r, i):
         'stream_conditions': None,
         'tags': words(r, 4),
         'title': words(r, r.randint(1, 30)),
-        'user': {'artwork': {'150x150': 'https://nope/150.jpg'}, 'handle': 'h%d_%s' % (i, words(r, 1)),
+        'user': {'artwork': {'150x150': 'https://nope/150.jpg', 'mirrors': ['https://decoy']}, 'handle': 'h%d_%s' % (i, words(r, 1)),
                  'name': words(r, r.randint(1, 12)), 'profile_picture': {'150x150': 'https://pp/x.jpg'},
                  'follower_count': r.randint(0, 99999), 'is_verified': r.random() > 0.5},
         'followee_reposts': [], 'bpm': r.choice([None, 120.5, 98]), 'mood': None,
@@ -90,11 +93,13 @@ def expected(data):
         a = t.get('artwork')
         if a and len(a['150x150'].encode()) < 128:
             art, flags = a['150x150'], 3
+        am = [m for m in (a or {}).get('mirrors', [])
+              if len(m.encode()) < 48][:3]
         lines.append('\t'.join([esc(cut(val_cut(t['id']), 16)), str(t['duration']), str(t['play_count']),
                                 str(flags), esc(cut(val_cut(t['title']), 128)),
                                 esc(cut(val_cut(t['user']['name']), 64)),
                                 esc(cut(val_cut(t['user']['handle']), 32)),
-                                esc(cut(val_cut(t['genre']), 32)), esc(art)]))
+                                esc(cut(val_cut(t['genre']), 32)), esc(art), ' '.join(map(esc, am))]))
     return lines
 
 
