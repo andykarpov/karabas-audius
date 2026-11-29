@@ -1,0 +1,8 @@
+// Small number formatting (no printf: it takes ~3 KB of the common code). Each returns the end of
+// the text it wrote (its 0 is written too), so calls can be chained.
+#pragma once
+#include <stdint.h>
+
+char *fmt_str(char *d, const char *s);
+char *fmt_u32(char *d, uint32_t v);
+char *fmt_hex16(char *d, uint16_t v);
