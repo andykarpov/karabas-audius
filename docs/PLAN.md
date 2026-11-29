@@ -49,10 +49,29 @@ pre-buffer for 320 kbit/s. Watch the app size (1,893,424 B of 0x1F0000).
   2026-11-29 (Mini G, SD2, from WC): the frame, the JPEG, keys a / Enter / Up all as in the
   emulator. The Z80 frame interrupt runs at ~0.81 of the FT812 frames (the TS-Conf frame, ~48.7 Hz,
   against 60 Hz): pace the UI by REG_FRAMES, not by the Z80 ticks. printf is too big for the common code (3 KB): `src/fmt.c`.
-- **Ф2 ESP client + JSON**: ESP probe, Wi-Fi state (a "no Wi-Fi" screen), HTTP_GET into a memory
-  object, read by pages; a streaming JSON scanner on the Z80 that keeps fixed records (id, title,
-  artist, duration, artwork URL, flags). Host tests with the saved Audius JSON (Z80 model as in
-  ftview-wmf `test/tsmodel.py`). UTF-8 -> the font (Cyrillic, emoji -> `?`).
+- **Ф2 ESP client + JSON** (done, branch f2-esp-json): `src/zifi32.c` (from karabas-gopher: GET_VER,
+  NETSTATE, GET_IP, AP_NAME / AP_PWD / AP_CONNECT, SET_URL + HTTP_GET, READ_OBJECT by 16 KB,
+  DELETE_OBJECT); `src/json.c` a streaming scanner with key paths that skips unwanted values whole
+  (hot loops in asm, `src/jsrun.s`); `src/audius.c` 512-byte track records; host tests against
+  Python json (synthetic and saved responses, random pieces); `make emujson` runs the parser on
+  the Z80 in unreal-ng with a JSON in SPG pages. Board 2026-11-29 (Mini G, ZiFi32 939d224):
+  - **No Wi-Fi autoconnect in the ESP**, and F12 (TS-BIOS flag) may restart it: every start reads
+    `/zifi/gopher.ini` `[zifi32] ssid / password / autoconnect` (else `/zifi/ZIFI.INI`) on SD1,
+    then SD2 (#77 = #01 / #0B), and joins (`src/config.c`, SD + FatFs read only + ini of gopher,
+    bank 3). Joined on the bench from SD1.
+  - **api.audius.co does not open** (HTTP_GET #B2; https://example.com does, http://api.audius.co
+    answers #B3 = redirect): its chain is Google Trust Services (WE1, GTS Root R4 cross-signed by
+    GlobalSign Root CA). `discoveryprovider.audius.co` serves the same API with Let's Encrypt:
+    `API_BASE`. Content nodes (covers, streams) are Let's Encrypt too; the R2 hop of a stream: check
+    in Ф4.
+  - Trending 20 (135 KB): 7..14 s in all; the Z80 parse 2.3 s (unreal-ng), the rest is the ESP
+    GET (~12 KB/s on the bench: 939d224 keeps the modem sleep of the IDF, newer sources of
+    Korochinskiy set WIFI_PS_NONE in wifi.cpp).
+  - Cover 150x150 by CMD_LOADIMAGE: ok.
+  - **FT812 mode**: 800x600 from 8 MHz x 5 / 1 (sysclk = pixel clock 40 MHz) left lines of a text
+    list out; x10 / 2 (80 MHz, ft812sdk mode 4) draws them all.
+  - Speed to do (Ф3 / Ф6): pages of 10 tracks (offset), a newer ESP firmware (PS off), key handling
+    of the parser in asm.
 - **Ф3 UI frames** (user approval): track list (trending / search), now playing (cover, title,
   artist, progress, volume), status line; keys; a font with Cyrillic in RAM_G (`CMD_SETFONT2`).
 - **Ф4 playback**: AUDIO_URL with `/v1/tracks/{id}/stream`, the end by duration, next / previous,
@@ -67,5 +86,8 @@ pre-buffer for 320 kbit/s. Watch the app size (1,893,424 B of 0x1F0000).
 ## Open
 
 - Audius API terms / brand rules, `app_name` vs an API key (before a release).
-- 320 kbit/s on a weak Wi-Fi (the bench radio dipped to 5..8 KB/s, 40 KB/s needed).
+- 320 kbit/s on a weak Wi-Fi (the bench radio dipped to 5..8 KB/s, 40 KB/s needed; HTTP_GET ran at
+  ~12 KB/s on the bench with ZiFi32 939d224).
+- Report to Korochinskiy: TLS to api.audius.co fails (GTS / GlobalSign chain) while the bundle is
+  FULL; maybe the cross-signed root.
 - Z80 RAM for 64 KB of JSON: read the memory object in pages, keep only the records.

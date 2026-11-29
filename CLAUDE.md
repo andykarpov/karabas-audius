@@ -23,6 +23,13 @@ the Korochinskiy firmware shipped in karabas-go `firmware/esp32-s3`). The plan, 
   (CMD_BUTTON, CMD_PROGRESS, ...): they stop the FT812 of unreal-ng; draw controls with rectangles
   and text.
 - `src/kbd*.c`: the PS/2 key buffer of the core (from karabas-gopher, host-tested).
+- `src/zifi32.c` (bank 2): the ZiFi32 protocol; `src/json.c` + `src/jsrun.s` + `src/audius.c`: the
+  streaming parser (host tests `tests/test_audius.py`; `make emujson [JSON=file]` = on the Z80 in
+  unreal-ng); `src/net.c`: fetch + parse, covers. `src/config.c` + `src/sd.c` + `src/fatfs` (bank 3):
+  the Wi-Fi of `/zifi/gopher.ini` (the ESP has no autoconnect; F12 may restart it).
+- API base `discoveryprovider.audius.co`: api.audius.co (GTS chain) does not open on the ZiFi32.
+- FT812 800x600 = 80 MHz / 2 (mode table of ft.c): at 40 / 1 the FT812 drops lines of a text list.
+- Board checks: `AUDIUS.SPG` on SD2 by `kg_board.py sd --sd2`, run from WC (hwq ticket).
 
 ## Rules
 

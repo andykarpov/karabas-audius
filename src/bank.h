@@ -10,6 +10,8 @@
 #endif
 
 #define BANK_UI   1      // keyboard, screens
+#define BANK_NET  2      // ZiFi32, JSON, Audius
+#define BANK_FS   3      // SD, FatFs (read only), the Wi-Fi settings
 
 #ifndef APP_VERSION
 #define APP_VERSION "dev"

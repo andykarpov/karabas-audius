@@ -1,0 +1,36 @@
+// Audius API responses -> fixed track records. The parsing part is portable C (host tests); the
+// network part (net.c) fetches through the ZiFi32 and pages the records.
+#pragma once
+#include <stdint.h>
+#include "json.h"
+
+// api.audius.co (Google Trust Services, GTS Root R4 cross-signed by GlobalSign) does not open on the
+// ZiFi32 firmware 939d224 (HTTP_GET status #B2, example.com does); the discovery node of Audius
+// serves the same API with a Let's Encrypt certificate (board check 2026-11-29)
+#define API_BASE   "https://discoveryprovider.audius.co/v1"
+#define APP_NAME_Q "app_name=karabas-audius"
+
+// a track record: 512 bytes, 32 to a 16 KB page; strings are UTF-8, 0-terminated, cut at a
+// character boundary
+#define TF_STREAM  0x01               // access.stream and is_streamable, not deleted, available
+#define TF_ART     0x02               // art holds the 150x150 cover URL (480x480: same with "480x480")
+typedef struct {
+  char id[16];
+  uint16_t duration;                  // seconds
+  uint8_t flags;
+  uint8_t pad;
+  uint32_t plays;
+  char title[128];
+  char artist[64];                    // user.name
+  char handle[32];                    // user.handle
+  char genre[32];
+  char art[128];
+  uint8_t spare[104];
+} track_t;
+
+// the parser: fills cur, calls `got` for every track of the "data" array that can be streamed
+typedef void (*track_cb)(const track_t *t);
+void tracks_begin(track_cb got);
+void tracks_feed(const uint8_t *p, uint16_t n);
+uint16_t tracks_end(void);            // the number of tracks given to `got`
+uint8_t tracks_error(void);           // 1: the JSON was malformed
