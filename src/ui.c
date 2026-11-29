@@ -1,0 +1,602 @@
+// The screens (bank BANK_UI), 640x480 on the FT812. Ф3: the look for approval; the navigation is
+// simple. The strings are UTF-8 here and become the code page of the fonts at the build
+// (tools/cpsrc.py); the track data are UTF-8 and are turned into it by cp_from_utf8.
+//   Browse: the header with tabs, the list (8 rows: title, artist, time), the panel of the track at
+//   the cursor (cover 150x150), the player bar.
+//   Playing: the 480x480 cover at half size, title, artist, progress, the controls, what is next.
+// Keys: Up / Down / PgUp / PgDn, Enter = play (and the big cover), Tab = the other screen,
+// Space = pause, S = stop, R = load again. make emujson (TEST_JSON): 1 loading, 2 no Wi-Fi settings,
+// 3 network error, 4 no cover, 0 back, P = a fake playing state.
+#include <string.h>
+#include "ts.h"
+#include "ft.h"
+#include "kbd.h"
+#include "fmt.h"
+#include "zifi32.h"
+#include "net.h"
+#include "config.h"
+#include "font.h"
+#include "cp.h"
+#include "ui.h"
+
+#define COVER_ADDR 0x00000UL      // 150x150 RGB565 (45000 bytes)
+#define BIG_ADDR   0x10000UL      // 480x480 RGB565 (460800 bytes)
+#define FONT_ADDR  0x90000UL      // the fonts (res/font*.bin, about 300 KB)
+#define PG_FONT16  0x80           // their SPG pages (Makefile)
+#define PG_FONT20  0x84
+#define PG_FONT28  0x89
+
+#define W 640
+#define H 480
+#define ROWS   8
+#define ROW_Y  52
+#define ROW_H  46
+#define LIST_W 404
+#define PANEL_X 414
+#define BAR_Y  432
+
+// the palette: dark blue-violet, the orange of karabas
+#define C_TOP    0x12141FUL
+#define C_BOTTOM 0x1E1530UL
+#define C_PANEL  0x1A1C2CUL
+#define C_SEL    0x2D2547UL
+#define C_ACCENT 0xFF5A1FUL
+#define C_TEXT   0xF2F2F5UL
+#define C_DIM    0x8C90A6UL
+#define C_BAR    0x0B0C14UL
+#define C_TRACK  0x34364AUL
+#define C_OK     0x3CCB7FUL
+#define C_BAD    0xE5484DUL
+
+enum { SCR_BROWSE, SCR_PLAYING };
+enum { ST_OK, ST_LOADING, ST_NOWIFI, ST_ERROR, ST_NOESP };
+
+static uint8_t screen, state, err_code;
+static uint16_t cursor, top;
+static uint16_t cover_of = 0xFFFF, big_of = 0xFFFF, playing_i = 0xFFFF;
+static uint8_t cover_ok, big_ok, paused;
+static uint16_t idle;                 // frames since the cursor moved
+static zf_info_t esp;
+static zf_audio_t au;
+static char ip[16];
+static char t1[128], t2[128], t3[64], line[96];
+static const char url_trending[] = API_BASE "/tracks/trending?limit=20&" APP_NAME_Q;
+static char url_buf[160];
+#ifdef TEST_JSON
+static uint8_t fake_play, no_cover;
+#endif
+uint8_t dbg_cover = 0xEE;            // the last net_cover result (emu_dbg)
+uint16_t dbg_dl, dbg_dl_max;         // REG_CMD_DL after the last frame, the most seen
+uint16_t dbg_draws;
+static uint8_t dbg_show;             // D: the debug line
+
+// ---- drawing helpers
+
+static void color(uint32_t rgb) { ft_c(0x04000000UL | rgb); }
+
+static void rect(int16_t x0, int16_t y0, int16_t x1, int16_t y1, uint8_t r, uint32_t rgb)
+{
+  color(rgb);
+  ft_c(DL_LINE_WIDTH(r ? r * 16 : 8));
+  ft_c(DL_BEGIN(FT_RECTS));
+  ft_c(DL_VERTEX2F(x0 + r, y0 + r));
+  ft_c(DL_VERTEX2F(x1 - r, y1 - r));
+  ft_c(DL_END());
+}
+
+static void text(uint8_t f, int16_t x, int16_t y, uint16_t opt, uint32_t rgb, const char *s)
+{
+  color(rgb);
+#if defined(NO_FONTS) || defined(NO_FONTTEXT)
+  ft_text(x, y, 26 + f, opt, s);
+#else
+  font_text(f, x, y, opt, s);
+#endif
+}
+
+// a filled triangle pointing right (dir 1) or left (dir 0), w wide, h high, its box at x, y
+static void tri(int16_t x, int16_t y, uint8_t w, uint8_t h, uint8_t dir)
+{
+  uint8_t i;
+  ft_c(DL_LINE_WIDTH(8));
+  ft_c(DL_BEGIN(FT_RECTS));
+  for (i = 0; i < h; i += 2) {
+    uint8_t d = i < h / 2 ? i : h - 1 - i;
+    uint8_t len = (uint8_t)((uint16_t)d * 2 * w / h);
+    if (dir) { ft_c(DL_VERTEX2F(x, y + i)); ft_c(DL_VERTEX2F(x + len, y + i + 1)); }
+    else { ft_c(DL_VERTEX2F(x + w - len, y + i)); ft_c(DL_VERTEX2F(x + w, y + i + 1)); }
+  }
+  ft_c(DL_END());
+}
+
+static void play_icon(int16_t x, int16_t y, uint8_t size, uint8_t pause)
+{
+  if (pause) {
+    rect(x, y, x + size / 3, y + size, 1, C_TEXT);
+    rect(x + size * 2 / 3, y, x + size, y + size, 1, C_TEXT);
+  } else {
+    color(C_TEXT);
+    tri(x + size / 6, y, size * 5 / 6, size, 1);
+  }
+}
+
+// prev (dir 0) / next (dir 1): a triangle and a bar
+static void skip_icon(int16_t x, int16_t y, uint8_t size, uint8_t dir)
+{
+  color(C_TEXT);
+  tri(dir ? x : x + 4, y, size - 4, size, dir);
+  rect(dir ? x + size - 3 : x, y, dir ? x + size : x + 3, y + size, 1, C_TEXT);
+}
+
+static void bar(int16_t x0, int16_t y, int16_t x1, uint8_t h, uint32_t done, uint32_t all, uint32_t rgb)
+{
+  int16_t x = all ? x0 + (int16_t)((uint32_t)(x1 - x0) * (done > all ? all : done) / all) : x0;
+  rect(x0, y, x1, y + h, h / 2, C_TRACK);
+  if (x > x0 + h) rect(x0, y, x, y + h, h / 2, rgb);
+}
+
+static uint32_t frames(void) { return ft_rd32(FT_REG_FRAMES); }
+
+static void spinner(int16_t cx, int16_t cy)
+{
+  static const int8_t px[8] = { 0, 11, 16, 11, 0, -11, -16, -11 };
+  static const int8_t py[8] = { -16, -11, 0, 11, 16, 11, 0, -11 };
+  uint8_t i, k = (uint8_t)(frames() >> 3) & 7;
+  ft_c(DL_POINT_SIZE(5 * 16));
+  ft_c(DL_BEGIN(FT_POINTS));
+  for (i = 0; i < 8; i++) {
+    uint8_t a = (uint8_t)((i - k) & 7);
+    color(a == 0 ? C_ACCENT : a < 3 ? 0x8A3A1EUL : C_TRACK);
+    ft_c(DL_VERTEX2F(cx + px[i], cy + py[i]));
+  }
+  ft_c(DL_END());
+}
+
+// the cover in RAM_G at its place, or a placeholder with a note
+static void cover(int16_t x, int16_t y, uint16_t size, uint8_t ok, uint8_t big)
+{
+  if (!ok) {
+    rect(x, y, x + size, y + size, 8, C_TRACK);
+    text(size > 200 ? FONT_L : FONT_S, x + size / 2, y + size / 2 - (size > 200 ? 20 : 14),
+         OPT_CENTERX, C_DIM, "♪");
+    return;
+  }
+  color(0xFFFFFFUL);
+  ft_c(DL_BITMAP_HANDLE(0));
+  if (big) {                          // 480x480 shown at 240x240: bilinear, half size
+    ft_c(DL_BITMAP_SOURCE(BIG_ADDR));
+    ft_c(DL_BITMAP_LAYOUT(FT_RGB565, 480 * 2, 480));
+    ft_c(DL_BITMAP_SIZE(1, 0, 0, size, size));
+    ft_c(DL_BITMAP_TRANSFORM_A(512));
+    ft_c(DL_BITMAP_TRANSFORM_E(512));
+  } else {
+    ft_c(DL_BITMAP_SOURCE(COVER_ADDR));
+    ft_c(DL_BITMAP_LAYOUT(FT_RGB565, 150 * 2, 150));
+    ft_c(DL_BITMAP_SIZE(0, 0, 0, 150, 150));
+  }
+  ft_c(DL_BEGIN(FT_BITMAPS));
+  ft_c(DL_VERTEX2F(x, y));
+  ft_c(DL_END());
+  if (big) {
+    ft_c(DL_BITMAP_TRANSFORM_A(256));
+    ft_c(DL_BITMAP_TRANSFORM_E(256));
+  }
+}
+
+// ---- parts
+
+static void begin(void)
+{
+  ft_c(CMD_DLSTART);
+  ft_c(DL_CLEAR_COLOR_RGB(0x12, 0x14, 0x1F));
+  ft_c(DL_CLEAR(1, 1, 1));
+  ft_c(DL_VERTEX_FORMAT(0));
+#ifndef NO_FONTS
+  font_dl();
+#endif
+#ifndef NO_GRAD
+  ft_gradient(0, 0, C_TOP, 0, H, C_BOTTOM);
+#endif
+}
+
+static void end(void)
+{
+  if (dbg_show) {                      // the debug line: ROM font, top left over the logo
+    char *p = fmt_str(line, "faults ");
+    p = fmt_u32(p, ft_faults);
+    p = fmt_str(p, " draws ");
+    p = fmt_u32(p, dbg_draws);
+    p = fmt_str(p, " dl ");
+    p = fmt_u32(p, dbg_dl_max);
+    p = fmt_str(p, " cover #");
+    p = fmt_hex16(p, dbg_cover);
+    p = fmt_str(p, " au ");
+    p = fmt_u32(p, au.state);
+    p = fmt_str(p, " #");
+    p = fmt_hex16(p, au.error);
+    p = fmt_str(p, " buf ");
+    fmt_u32(p, au.buffered);
+    rect(0, 0, W, 18, 0, 0x000000UL);
+    color(0xFFFF00UL);
+    ft_text(4, 2, 26, 0, line);
+  }
+  ft_c(DL_DISPLAY());
+  ft_c(CMD_SWAP);
+  ft_flush();
+}
+
+static void header(void)
+{
+  static const char *const tabs[3] = { "Тренды", "Поиск", "Жанры" };
+  uint8_t i;
+  int16_t x = 236, w;
+  text(FONT_XS, 18, 15, 0, C_DIM, "karabas");
+  text(FONT_L, 18 + font_width(FONT_XS, "karabas") + 4, 1, 0, C_TEXT, "audius");
+  for (i = 0; i < 3; i++) {
+    w = font_width(FONT_S, tabs[i]);
+    text(FONT_S, x, 9, 0, i == 0 ? C_TEXT : C_DIM, tabs[i]);
+    if (i == 0) rect(x, 36, x + w, 39, 1, C_ACCENT);
+    x += w + 22;
+  }
+  // the network: a dot and the name of the Wi-Fi
+  color(state == ST_NOWIFI || state == ST_NOESP ? C_BAD : C_OK);
+  ft_c(DL_POINT_SIZE(4 * 16));
+  ft_c(DL_BEGIN(FT_POINTS));
+  ft_c(DL_VERTEX2F(W - 18, 22));
+  ft_c(DL_END());
+  if (wcfg.ssid[0]) {
+    cp_from_utf8(t3, wcfg.ssid, 40);
+    text(FONT_XS, W - 28, 13, OPT_RIGHTX, C_DIM, font_fit(FONT_XS, t3, 120, line, sizeof line));
+  }
+  rect(0, 44, W, 45, 0, C_PANEL);
+}
+
+// a message in the middle of the list area: two lines and an optional spinner
+static void message(const char *a, const char *b, uint8_t spin)
+{
+  int16_t cy = 200;
+  if (spin) { spinner(W / 2, cy - 40); cy += 4; }
+  text(FONT_S, W / 2, cy, OPT_CENTERX, C_TEXT, a);
+  if (b) text(FONT_XS, W / 2, cy + 30, OPT_CENTERX, C_DIM, b);
+}
+
+static void track_strings(uint16_t i)
+{
+  track_t *t = track_at(i);
+  cp_from_utf8(t1, t->title, 120);
+  cp_from_utf8(t2, t->artist, 60);
+}
+
+static void list(void)
+{
+  uint16_t i, y, n, tw;
+  track_t *t;
+  for (n = 0; n < ROWS && top + n < track_count; n++) {
+    i = top + n;
+    y = ROW_Y + n * ROW_H;
+    if (i == cursor) {
+      rect(8, y, LIST_W - 6, y + ROW_H - 4, 8, C_SEL);
+      rect(8, y + 8, 11, y + ROW_H - 12, 1, C_ACCENT);
+    }
+    t = track_at(i);
+    fmt_mss(line, t->duration);
+    tw = font_width(FONT_XS, line);
+    text(FONT_XS, LIST_W - 16, y + 5, OPT_RIGHTX, C_DIM, line);
+    fmt_u32(line, i + 1);
+    text(FONT_XS, 38, y + 5, OPT_RIGHTX, i == playing_i ? C_ACCENT : C_DIM, line);
+    track_strings(i);
+    text(FONT_S, 48, y + 1, 0, i == playing_i ? C_ACCENT : C_TEXT,
+         font_fit(FONT_S, t1, LIST_W - 16 - 10 - tw - 48, line, sizeof line));
+    text(FONT_XS, 48, y + 23, 0, C_DIM, font_fit(FONT_XS, t2, LIST_W - 48 - 24, line, sizeof line));
+  }
+  if (track_count > ROWS) {             // where the page is in the list
+    uint16_t h = (ROWS * ROW_H) * ROWS / track_count;
+    uint16_t y0 = ROW_Y + (uint32_t)(ROWS * ROW_H - h) * top / (track_count - ROWS);
+    rect(LIST_W - 3, y0, LIST_W - 1, y0 + h, 1, C_TRACK);
+  }
+}
+
+static void panel(void)
+{
+  track_t *t;
+  char *p;
+  int16_t x = PANEL_X + 10, y;
+  rect(PANEL_X, ROW_Y, W - 10, BAR_Y - 10, 10, C_PANEL);
+  if (!track_count) return;
+  cover(PANEL_X + (W - 10 - PANEL_X - 150) / 2, ROW_Y + 12, 150, cover_ok && cover_of == cursor, 0);
+  track_strings(cursor);
+  y = ROW_Y + 172;
+  font_wrap2(FONT_S, t1, W - 20 - x, line, t3, sizeof t3);
+  text(FONT_S, x, y, 0, C_TEXT, line);
+  if (t3[0]) { y += 24; text(FONT_S, x, y, 0, C_TEXT, t3); }
+  y += 28;
+  text(FONT_XS, x, y, 0, C_ACCENT, font_fit(FONT_XS, t2, W - 20 - x, line, sizeof line));
+  t = track_at(cursor);
+  p = fmt_mss(line, t->duration);
+  p = fmt_str(p, "  ·  ");
+  p = fmt_u32(p, t->plays);
+  fmt_str(p, " прослуш.");
+  text(FONT_XS, x, y + 24, 0, C_DIM, line);
+  if (t->genre[0]) {
+    cp_from_utf8(t3, t->genre, 30);
+    text(FONT_XS, x, y + 46, 0, C_DIM, t3);
+  }
+  text(FONT_XS, PANEL_X + (W - 10 - PANEL_X) / 2, BAR_Y - 40, OPT_CENTERX, C_DIM, "Enter — слушать");
+}
+
+static uint16_t elapsed(void)
+{
+#ifdef TEST_JSON
+  if (fake_play) return (uint16_t)(frames() / 60 % 170) + 42;
+#endif
+  return au.rate ? (uint16_t)(au.played / au.rate) : 0;
+}
+
+static void player_bar(void)
+{
+  track_t *t;
+  char *p;
+  rect(0, BAR_Y, W, H, 0, C_BAR);
+  if (playing_i == 0xFFFF) {
+    text(FONT_XS, 18, BAR_Y + 15, 0, C_DIM,
+         "Вверх / вниз — выбор   Enter — слушать   Tab — плеер   R — обновить");
+    return;
+  }
+  play_icon(18, BAR_Y + 15, 18, !paused);
+  track_strings(playing_i);
+  font_fit(FONT_XS, t1, 300, t3, sizeof t3);
+  text(FONT_XS, 50, BAR_Y + 6, 0, C_TEXT, t3);
+  text(FONT_XS, 50 + font_width(FONT_XS, t3) + 8, BAR_Y + 6, 0, C_DIM,
+       font_fit(FONT_XS, t2, 440 - font_width(FONT_XS, t3), line, sizeof line));
+  t = track_at(playing_i);
+  bar(50, BAR_Y + 32, 500, 4, elapsed(), t->duration, C_ACCENT);
+  p = fmt_mss(line, elapsed());
+  p = fmt_str(p, " / ");
+  fmt_mss(p, t->duration);
+  text(FONT_XS, W - 18, BAR_Y + 24, OPT_RIGHTX, C_DIM, line);
+}
+
+static void browse(void)
+{
+  begin();
+  header();
+  switch (state) {
+  case ST_LOADING: message("Загружаю тренды…", "discoveryprovider.audius.co", 1); break;
+  case ST_NOESP: message("ZiFi32 не отвечает", "Нужна плата с ESP32: Karabas Mini G или ZX Evolution + ZiFi32", 0); break;
+  case ST_NOWIFI:
+    message("Нет настроек Wi-Fi", "Нет /zifi/gopher.ini на SD: задайте сеть в karabas gopher (F9 — Wi-Fi)", 0);
+    break;
+  case ST_ERROR:
+    fmt_str(fmt_hex8(fmt_str(t3, "Audius не ответил (код #"), err_code), ")");
+    message(t3, "R — попробовать снова", 0);
+    break;
+  default:
+    list();
+    panel();
+  }
+  player_bar();
+  end();
+}
+
+static void playing_screen(void)
+{
+  track_t *t;
+  char *p;
+  int16_t x = 300, y;
+  uint16_t i = playing_i != 0xFFFF ? playing_i : cursor;
+  begin();
+  header();
+  if (!track_count) { player_bar(); end(); return; }
+  cover(32, 66, 240, big_ok && big_of == i, 1);
+  track_strings(i);
+  font_wrap2(FONT_L, t1, W - 24 - x, line, t3, sizeof t3);
+  y = 66;
+  text(FONT_L, x, y, 0, C_TEXT, line);
+  if (t3[0]) { y += 36; text(FONT_L, x, y, 0, C_TEXT, t3); }
+  y += 46;
+  text(FONT_S, x, y, 0, C_ACCENT, font_fit(FONT_S, t2, W - 24 - x, line, sizeof line));
+  t = track_at(i);
+  y += 30;
+  p = line;
+  if (t->genre[0]) {
+    cp_from_utf8(t3, t->genre, 30);
+    p = fmt_str(p, t3);
+    p = fmt_str(p, "  ·  ");
+  }
+  p = fmt_u32(p, t->plays);
+  fmt_str(p, " прослушиваний");
+  text(FONT_XS, x, y, 0, C_DIM, line);
+  // the progress
+  bar(x, 254, W - 24, 6, playing_i == i ? elapsed() : 0, t->duration, C_ACCENT);
+  fmt_mss(line, playing_i == i ? elapsed() : 0);
+  text(FONT_XS, x, 266, 0, C_DIM, line);
+  fmt_mss(line, t->duration);
+  text(FONT_XS, W - 24, 266, OPT_RIGHTX, C_DIM, line);
+  // the controls
+  skip_icon(x + 52, 318, 22, 0);
+  color(C_ACCENT);
+  ft_c(DL_POINT_SIZE(30 * 16));
+  ft_c(DL_BEGIN(FT_POINTS));
+  ft_c(DL_VERTEX2F(x + 158, 329));
+  ft_c(DL_END());
+  play_icon(x + 146, 317, 24, playing_i == i && !paused);
+  skip_icon(x + 242, 318, 22, 1);
+  // what is next
+  if (i + 1 < track_count) {
+    track_strings(i + 1);
+    p = fmt_str(line, "Далее: ");
+    font_fit(FONT_XS, t2, 140, t3, sizeof t3);
+    p = fmt_str(p, t3);
+    p = fmt_str(p, " — ");
+    font_fit(FONT_XS, t1, W - 24 - x - font_width(FONT_XS, line), p, (uint8_t)(sizeof line - (p - line)));
+    text(FONT_XS, x, 392, 0, C_DIM, line);
+  }
+  rect(0, BAR_Y, W, H, 0, C_BAR);
+  text(FONT_XS, 18, BAR_Y + 15, 0, C_DIM, "Tab — к списку   Пробел — пауза   S — стоп   Влево / вправо — трек");
+  end();
+}
+
+// ---- the flow
+
+static void draw(void)
+{
+  if (screen == SCR_PLAYING) playing_screen();
+  else browse();
+}
+
+static void wait_draw(void)        // one frame drawn now (while something slow follows)
+{
+  uint16_t i;
+  for (i = 0; i < 20000 && !ft_idle(); i++) ;
+  draw();
+  for (i = 0; i < 20000 && !ft_idle(); i++) ;
+}
+
+static void connect(void)
+{
+  uint8_t ns = zf_netstate();
+  if (ns != 2) {
+    if (wifi_cfg_read() && wcfg.autoconn) {
+      zf_join(wcfg.ssid, wcfg.pass);
+      ns = zf_netstate();
+    }
+  }
+  ip[0] = 0;
+  if (ns == 2) zf_own_ip(ip);
+  state = ns == 2 ? ST_OK : ST_NOWIFI;
+}
+
+static void load_list(void)
+{
+  state = ST_LOADING;
+  wait_draw();
+  strcpy(url_buf, url_trending);    // a constant of this bank is gone while bank 2 runs
+  net_fetch(url_buf);
+  cursor = top = 0;
+  cover_of = big_of = 0xFFFF;
+  if (fetch.err) { state = ST_ERROR; err_code = fetch.status; }
+  else state = ST_OK;
+}
+
+static void move(int16_t d)
+{
+  int16_t c = (int16_t)cursor + d;
+  if (!track_count) return;
+  if (c < 0) c = 0;
+  if (c >= (int16_t)track_count) c = track_count - 1;
+  cursor = c;
+  if (cursor < top) top = cursor;
+  if (cursor >= top + ROWS) top = cursor - ROWS + 1;
+  idle = 0;
+}
+
+static void play(uint16_t i)
+{
+  char *p;
+  playing_i = i;
+  paused = 0;
+  if (big_of != i) {
+#ifdef TEST_JSON
+    big_ok = !no_cover && net_cover(i, BIG_ADDR, 1) == 0;
+#else
+    big_ok = net_cover(i, BIG_ADDR, 1) == 0;
+#endif
+    big_of = i;
+  }
+#ifndef TEST_JSON
+  p = fmt_str(url_buf, API_BASE "/tracks/");
+  p = fmt_str(p, track_at(i)->id);
+  fmt_str(p, "/stream?" APP_NAME_Q);
+  zf_audio_url(url_buf);
+#else
+  (void)p;
+  fake_play = 1;
+#endif
+}
+
+void ui_main(void) BANKED
+{
+  uint16_t k;
+  uint32_t seen;
+  TS_BORDER = 0;
+  kbd_init();
+  if (!ft_init(FT_640X480_60)) {
+    TS_BORDER = 2;               // no FT812: red border, stay on the Spectrum screen
+    for (;;) __asm__("halt");
+  }
+  font_load(FONT_XS, PG_FONT16, FONT_ADDR);
+  font_load(FONT_S, PG_FONT20, FONT_ADDR + 0x10000UL);
+  font_load(FONT_L, PG_FONT28, FONT_ADDR + 0x24000UL);
+  TS_VCONFIG = VID_FT;
+  __asm__("ei");
+  state = ST_LOADING;
+  wait_draw();
+#ifdef TEST_JSON
+  wifi_cfg_read();
+  load_list();
+#else
+  if (!zf_detect(&esp)) state = ST_NOESP;
+  else {
+    connect();
+    if (state == ST_OK) load_list();
+  }
+#endif
+  seen = frames();
+  for (;;) {
+    while ((k = kbd_get()) != K_NONE) {
+      switch (K_CODE(k)) {
+      case K_UP: move(-1); break;
+      case K_DOWN: move(1); break;
+      case K_PGUP: move(-ROWS); break;
+      case K_PGDN: move(ROWS); break;
+      case K_LEFT: if (playing_i != 0xFFFF && playing_i) play(playing_i - 1); break;
+      case K_RIGHT: if (playing_i != 0xFFFF && playing_i + 1 < track_count) play(playing_i + 1); break;
+      case K_TAB: screen ^= 1; break;
+      case K_ENTER: if (track_count) { play(cursor); screen = SCR_PLAYING; } break;
+      case ' ': paused ^= 1; break;
+      case 'd': case 'D': dbg_show ^= 1; break;
+      case 's': case 'S':
+        zf_audio_stop();
+        playing_i = 0xFFFF;
+#ifdef TEST_JSON
+        fake_play = 0;
+#endif
+        break;
+      case 'r': case 'R':
+#ifndef TEST_JSON
+        if (state != ST_NOESP) connect();
+#endif
+        if (state != ST_NOESP && state != ST_NOWIFI) load_list();
+        break;
+#ifdef TEST_JSON
+      case '1': state = ST_LOADING; break;
+      case '2': state = ST_NOWIFI; break;
+      case '3': state = ST_ERROR; err_code = 0xB2; break;
+      case '4': no_cover ^= 1; cover_of = big_of = 0xFFFF; break;
+      case '0': state = ST_OK; break;
+      case 'p': case 'P': play(cursor); break;
+#endif
+      }
+    }
+    // the cover of the track at the cursor, once it stays there for a moment
+    if (state == ST_OK && track_count && cover_of != cursor && ++idle > 20) {
+#ifdef TEST_JSON
+      cover_ok = !no_cover && (dbg_cover = net_cover(cursor, COVER_ADDR, 0)) == 0;
+#else
+      cover_ok = (dbg_cover = net_cover(cursor, COVER_ADDR, 0)) == 0;
+#endif
+      cover_of = cursor;
+    }
+#ifndef TEST_JSON
+    if (playing_i != 0xFFFF && !(frames() & 15)) zf_audio_state(&au);
+#endif
+    if (ft_idle()) {
+      dbg_dl = ft_rd16(FT_REG_CMD_DL);
+      if (dbg_dl > dbg_dl_max) dbg_dl_max = dbg_dl;
+      dbg_draws++;
+      draw();
+    }
+    while (frames() == seen) __asm__("halt");
+    seen = frames();
+  }
+}

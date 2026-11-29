@@ -16,6 +16,14 @@ char *fmt_u32(char *d, uint32_t v)
   return d;
 }
 
+char *fmt_hex8(char *d, uint8_t v)
+{
+  *d++ = "0123456789ABCDEF"[v >> 4];
+  *d++ = "0123456789ABCDEF"[v & 15];
+  *d = 0;
+  return d;
+}
+
 char *fmt_hex16(char *d, uint16_t v)
 {
   int8_t s;

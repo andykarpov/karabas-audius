@@ -15,7 +15,7 @@ LDFLAGS := -mz80 --no-std-crt0 --code-loc 0x0100 --data-loc 0x2000 -Wl-b_BANK1=0
 
 # Memory map in src/bank.h: common code in window 0, banks of 32 KB at #4000-#BFFF.
 COMMON  := main.c ft.c fmt.c store.c
-BANK1   := kbd.c kbd_hw.c
+BANK1   := kbd.c kbd_hw.c ui.c font.c cp.c
 BANK2   := zifi32.c net.c json.c audius.c
 BANK3   := sd.c config.c ini.c fatfs/ff.c
 SRCS    := $(COMMON) $(BANK1) $(BANK2) $(BANK3)
@@ -25,7 +25,7 @@ $(addprefix $(B)/,$(BANK2:.c=.rel)): BANKFLAGS = --codeseg BANK2 --constseg BANK
 $(addprefix $(B)/,$(BANK3:.c=.rel)): BANKFLAGS = --codeseg BANK3 --constseg BANK3
 # the parser runs over every byte of a response: speed over size
 $(B)/json.rel $(B)/audius.rel: BANKFLAGS += --opt-code-speed
-HOST_TESTS := kbd fmt ini
+HOST_TESTS := kbd fmt ini cp
 EMU_SD  ?= $(HOME)/.local/share/emu-shot/tsconf-sd.img
 
 all: $(B)/audius.spg
@@ -35,6 +35,13 @@ $(B):
 
 $(B)/crt0.rel: src/crt0.s | $(B)
 	$(SDAS) -plosgff -o $@ $<
+
+# the screens: UTF-8 strings -> the code page of the fonts
+$(B)/ui.cp.c: src/ui.c tools/cpsrc.py tools/codepage.py | $(B)
+	$(PY) tools/cpsrc.py $< $@
+
+$(B)/ui.rel: $(B)/ui.cp.c src/*.h Makefile VERSION
+	$(SDCC) $(CFLAGS) -Isrc $(BANKFLAGS) -c $< -o $@
 
 $(B)/%.rel: src/%.c src/*.h src/fatfs/*.h Makefile VERSION | $(B)
 	@mkdir -p $(dir $@)
@@ -52,10 +59,30 @@ $(B)/pages.stamp: $(B)/audius.ihx tools/ihxsplit.py
 
 # every page image of $(B)/pages is a block at #C000 of its page; the code starts at #C000 of #20
 # (+ $(B)/json/page*.bin of emujson)
-$(B)/audius.spg: VERSION $(B)/pages.stamp tools/mkspg.py $(JSONSTAMP)
+$(B)/audius.spg: VERSION $(B)/pages.stamp tools/mkspg.py $(JSONSTAMP) $(B)/res.stamp
 	$(PY) tools/mkspg.py $@ --page 0x20 --desc "karabas-audius $(VERSION)" \
-	  $$(for f in $(B)/pages/page*.bin $(if $(JSONSTAMP),$(B)/json/page*.bin); do p=$${f##*/page}; \
-	     echo --block 0x$${p%.bin}:$$f; done)
+	  $$(for f in $(B)/pages/page*.bin $(B)/res/page*.bin $(if $(JSONSTAMP),$(B)/json/page*.bin); do \
+	     p=$${f##*/page}; echo --block 0x$${p%.bin}:$$f; done)
+
+# the resources in their pages (src/main.c PG_*): the fonts (res/*.bin, `make fonts`)
+$(B)/res.stamp: res/font16.bin res/font20.bin res/font28.bin tools/mkpages.py | $(B)
+	rm -rf $(B)/res
+	$(PY) tools/mkpages.py $(B)/res 80 res/font16.bin
+	$(PY) tools/mkpages.py $(B)/res 84 res/font20.bin
+	$(PY) tools/mkpages.py $(B)/res 89 res/font28.bin
+	$(if $(COVERS),$(PY) tools/mkpages.py $(B)/res 70 $(word 1,$(COVERS)))
+	$(if $(COVERS),$(PY) tools/mkpages.py $(B)/res 72 $(word 2,$(COVERS)))
+	touch $@
+
+NOTO   ?= /usr/share/fonts/truetype/noto/NotoSans-Regular.ttf
+DEJAVU ?= /usr/share/fonts/truetype/dejavu/DejaVuSans.ttf
+NOTOB  ?= /usr/share/fonts/truetype/noto/NotoSans-Bold.ttf
+DEJAVUB ?= /usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf
+fonts:
+	$(PY) tools/mkfont.py res/font16.bin 16 $(NOTO) $(DEJAVU)
+	$(PY) tools/mkfont.py res/font20.bin 20 $(NOTO) $(DEJAVU)
+	$(PY) tools/mkfont.py res/font28.bin 28 $(NOTOB) $(DEJAVUB)
+	$(PY) tools/mkcp.py > src/cp_table.h
 
 test: | $(B)
 	@for t in $(HOST_TESTS); do $(HOSTCC) -std=c11 -Wall -Wextra -O1 -o $(B)/test_$$t tests/host/test_$$t.c src/$$t.c \
@@ -71,11 +98,12 @@ $(B)/json.stamp: tools/mkjsonpages.py tests/test_audius.py $(JSON) | $(B)
 	$(PY) tools/mkjsonpages.py $(B)/json $(JSON)
 	touch $@
 
+# COVERS="c150.jpg c480.jpg": the covers of every track in emujson (pages #70, #72)
 emujson:
-	$(MAKE) B=build/tj EXTRA=-DTEST_JSON JSONSTAMP=build/tj/json.stamp JSON=$(JSON) build/tj/audius.spg
+	$(MAKE) B=build/tj EXTRA=-DTEST_JSON JSONSTAMP=build/tj/json.stamp JSON=$(JSON) COVERS="$(COVERS)" build/tj/audius.spg
 	emu-shot unreal --machine TSL-VDAC2 --sd $(EMU_SD) --file build/tj/audius.spg wait:12 shot:build/tj/emu.png
 
 clean:
 	rm -rf build
 
-.PHONY: all test emu emujson clean
+.PHONY: all test emu emujson fonts clean

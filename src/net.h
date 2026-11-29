@@ -19,8 +19,8 @@ extern fetch_t fetch;
 extern uint16_t track_count;
 
 uint8_t net_fetch(const char *url) BANKED;          // ZF_OK or the error (also in fetch)
-// the 150x150 cover of track i decoded into RAM_G at addr (RGB565): 0 ok, FF no cover, FE too big,
-// FD the FT812 did not finish, else ZF_*
-uint8_t net_cover(uint16_t i, uint32_t addr) BANKED;
+// the cover of track i (150x150, big: 480x480) decoded into RAM_G at addr (RGB565): 0 ok, FF no
+// cover, FE too big, FD the FT812 did not finish, else ZF_*
+uint8_t net_cover(uint16_t i, uint32_t addr, uint8_t big) BANKED;
 // the record of track i in window 3 (maps its page: PAGE3)
 track_t *track_at(uint16_t i);
