@@ -8,6 +8,7 @@
 #include "fmt.h"
 #include "zifi32.h"
 #include "net.h"
+#include "config.h"
 
 #define COVER_ADDR 0UL           // the decoded cover in RAM_G (RGB565, 150x150)
 #define ROWS       16
@@ -61,8 +62,40 @@ static void make_status(void)
   p = fmt_str(p, " feat ");
   p = fmt_u32(p, esp.feat);
   p = fmt_str(p, "  |  Wi-Fi: ");
-  if (net_state == 2) p = fmt_str(p, ip[0] ? (const char *)ip : "up");
-  else { p = fmt_str(p, "state "); p = fmt_u32(p, net_state); }
+  if (net_state == 2) {
+    if (wcfg.ssid[0]) { p = fmt_ascii(p, wcfg.ssid, 24); p = fmt_str(p, " "); }
+    p = fmt_str(p, ip[0] ? (const char *)ip : "up");
+  } else if (!wcfg.card) p = fmt_str(p, "no /zifi/gopher.ini on SD1 / SD2");
+  else if (!wcfg.autoconn) p = fmt_str(p, "autoconnect = 0 in gopher.ini");
+  else {
+    p = fmt_str(p, "cannot join ");
+    p = fmt_ascii(p, wcfg.ssid, 24);
+    p = fmt_str(p, " (#");
+    p = fmt_hex16(p, zf_last_status());
+    p = fmt_str(p, ")");
+  }
+}
+
+// the ESP keeps no network across a reset: join the one of the settings unless it is up
+static void connect(void)
+{
+  char *p;
+  net_state = zf_netstate();
+  if (net_state != 2) {
+    fmt_str(status, "Reading the Wi-Fi settings...");
+    show_msg(0);
+    if (wifi_cfg_read() && wcfg.autoconn) {
+      p = fmt_str(status, "Joining ");
+      p = fmt_ascii(p, wcfg.ssid, 32);
+      fmt_str(p, wcfg.card == 1 ? " (SD1)..." : " (SD2)...");
+      show_msg(0);
+      zf_join(wcfg.ssid, wcfg.pass);
+      net_state = zf_netstate();
+    }
+  }
+  ip[0] = 0;
+  if (net_state == 2) zf_own_ip(ip);
+  make_status();
 }
 
 static void load_list(void)
@@ -178,15 +211,14 @@ void main(void)
 #ifdef TEST_JSON
   esp_ok = 1;                    // make emujson: the JSON is in the SPG
   net_state = 2;
-  fmt_str(ip, "TEST_JSON");
+  wifi_cfg_read();               // the settings of the SD image (its SSID shown, no join)
+  fmt_str(ip, wcfg.card == 1 ? "TEST cfg SD1" : wcfg.card == 2 ? "TEST cfg SD2" : "TEST no cfg");
+  make_status();
 #else
   esp_ok = zf_detect(&esp);
+  if (esp_ok) connect();
+  else make_status();
 #endif
-  if (esp_ok && !ip[0]) {
-    net_state = zf_netstate();
-    if (net_state == 2) zf_own_ip(ip);
-  }
-  make_status();
   if (esp_ok && net_state == 2) load_list();
   seen = ft_frames();
   for (;;) {
@@ -206,9 +238,7 @@ void main(void)
         break;
       case 'r': case 'R':
         if (esp_ok) {
-          net_state = zf_netstate();
-          if (net_state == 2) zf_own_ip(ip);
-          make_status();
+          connect();
           if (net_state == 2) load_list();
         }
         break;

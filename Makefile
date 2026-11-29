@@ -11,19 +11,21 @@ HOSTCC  ?= gcc
 VERSION := $(shell cat VERSION)
 B       ?= build
 CFLAGS  := -mz80 --std-sdcc11 --opt-code-size -Isrc -DAPP_VERSION=\"$(VERSION)\" $(EXTRA)
-LDFLAGS := -mz80 --no-std-crt0 --code-loc 0x0100 --data-loc 0x2000 -Wl-b_BANK1=0x14000 -Wl-b_BANK2=0x24000
+LDFLAGS := -mz80 --no-std-crt0 --code-loc 0x0100 --data-loc 0x2000 -Wl-b_BANK1=0x14000 -Wl-b_BANK2=0x24000 -Wl-b_BANK3=0x34000
 
 # Memory map in src/bank.h: common code in window 0, banks of 32 KB at #4000-#BFFF.
 COMMON  := main.c ft.c fmt.c store.c
 BANK1   := kbd.c kbd_hw.c
 BANK2   := zifi32.c net.c json.c audius.c
-SRCS    := $(COMMON) $(BANK1) $(BANK2)
+BANK3   := sd.c config.c ini.c fatfs/ff.c
+SRCS    := $(COMMON) $(BANK1) $(BANK2) $(BANK3)
 OBJS    := $(addprefix $(B)/,$(SRCS:.c=.rel))
 $(addprefix $(B)/,$(BANK1:.c=.rel)): BANKFLAGS = --codeseg BANK1 --constseg BANK1
 $(addprefix $(B)/,$(BANK2:.c=.rel)): BANKFLAGS = --codeseg BANK2 --constseg BANK2
+$(addprefix $(B)/,$(BANK3:.c=.rel)): BANKFLAGS = --codeseg BANK3 --constseg BANK3
 # the parser runs over every byte of a response: speed over size
 $(B)/json.rel $(B)/audius.rel: BANKFLAGS += --opt-code-speed
-HOST_TESTS := kbd fmt
+HOST_TESTS := kbd fmt ini
 EMU_SD  ?= $(HOME)/.local/share/emu-shot/tsconf-sd.img
 
 all: $(B)/audius.spg
@@ -34,7 +36,8 @@ $(B):
 $(B)/crt0.rel: src/crt0.s | $(B)
 	$(SDAS) -plosgff -o $@ $<
 
-$(B)/%.rel: src/%.c src/*.h Makefile VERSION | $(B)
+$(B)/%.rel: src/%.c src/*.h src/fatfs/*.h Makefile VERSION | $(B)
+	@mkdir -p $(dir $@)
 	$(SDCC) $(CFLAGS) $(BANKFLAGS) -c $< -o $@
 
 $(B)/jsrun.rel: src/jsrun.s | $(B)

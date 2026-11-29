@@ -31,6 +31,9 @@
 #define CMD_GET_INFO_STR 0x01
 #define CMD_GET_VER      0x02
 #define CMD_NETSTATE     0x11
+#define CMD_AP_NAME      0x13
+#define CMD_AP_PWD       0x14
+#define CMD_AP_CONNECT   0x16
 #define CMD_SET_URL      0x18
 #define CMD_GET_IP       0x19
 #define CMD_HTTP_GET     0x20
@@ -177,6 +180,25 @@ uint8_t zf_own_ip(char *ip) BANKED
     *p++ = i < 3 ? '.' : 0;
   }
   return ZF_OK;
+}
+
+static uint8_t set_str(uint8_t c, const char *s)
+{
+  uint8_t b[62], n = (uint8_t)strlen(s);
+  if (n > 61) n = 61;
+  b[0] = n;
+  memcpy(b + 1, s, n);
+  wr(R_STR, b, n + 1);
+  return run(c, 50);
+}
+
+uint8_t zf_join(const char *ssid, const char *pass) BANKED
+{
+  uint8_t r;
+  if ((r = set_str(CMD_AP_NAME, ssid))) return r;
+  if ((r = set_str(CMD_AP_PWD, pass))) return r;
+  if ((r = run(CMD_AP_CONNECT, 50 * 30))) return r;
+  return zf_netstate() == 2 ? ZF_OK : ZF_ERROR;
 }
 
 uint8_t zf_http_get(const char *url, uint8_t *handle, uint32_t *size) BANKED

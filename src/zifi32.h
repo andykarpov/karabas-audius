@@ -18,6 +18,7 @@ uint8_t zf_detect(zf_info_t *info) BANKED;           // 1 if a ZiFi32 answers GE
 uint8_t zf_netstate(void) BANKED;                    // 0 closed, 1 opening, 2 open, 3 closing, FF unknown
 uint8_t zf_own_ip(char *ip) BANKED;                  // "a.b.c.d" or ""
 uint8_t zf_last_status(void) BANKED;                 // the STATUS of the last failed command
+uint8_t zf_join(const char *ssid, const char *pass) BANKED;   // ZF_OK when the network is up (30 s)
 
 // GET of an http(s) URL (up to 1023 bytes) into a memory object of the ESP (PSRAM, up to 2 MB)
 uint8_t zf_http_get(const char *url, uint8_t *handle, uint32_t *size) BANKED;
