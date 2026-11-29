@@ -1,10 +1,13 @@
 // Audius API responses -> fixed track records. The parsing part is portable C (host tests); the
-// network part (audius_net.c) fetches through the ZiFi32 and pages the records.
+// network part (net.c) fetches through the ZiFi32 and pages the records.
 #pragma once
 #include <stdint.h>
 #include "json.h"
 
-#define API_BASE   "https://api.audius.co/v1"
+// api.audius.co (Google Trust Services, GTS Root R4 cross-signed by GlobalSign) does not open on the
+// ZiFi32 firmware 939d224 (HTTP_GET status #B2, example.com does); the discovery node of Audius
+// serves the same API with a Let's Encrypt certificate (board check 2026-11-29)
+#define API_BASE   "https://discoveryprovider.audius.co/v1"
 #define APP_NAME_Q "app_name=karabas-audius"
 
 // a track record: 512 bytes, 32 to a 16 KB page; strings are UTF-8, 0-terminated, cut at a

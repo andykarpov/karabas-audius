@@ -8,10 +8,11 @@ typedef struct {
   uint16_t vfp, vs, vbp, vv;
 } ft_mode_t;
 
-// f_mul x 8 MHz (FT_CLK of the board) = system clock, / div = pixel clock (ft812sdk modes 0, 3, 7)
+// f_mul x 8 MHz (FT_CLK of the board) = system clock, / div = pixel clock (ft812sdk modes 0, 4, 7)
 static const ft_mode_t modes[] = {
   { 6, 2, 16,  96,  48,  640, 11, 2, 31, 480 },   // 640x480 @57 Hz, 24 MHz pixel clock
-  { 5, 1, 40, 128,  88,  800,  1, 4, 23, 600 },   // 800x600 @60 Hz, 40 MHz
+  {10, 2, 40, 128,  88,  800,  1, 4, 23, 600 },   // 800x600 @60 Hz, 40 MHz from 80 MHz: 2 render
+                                                  // clocks a pixel (x5 / 1 left lines of text out)
   { 8, 1, 24, 136, 160, 1024,  3, 6, 29, 768 },   // 1024x768 @59 Hz, 64 MHz
 };
 

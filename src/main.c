@@ -98,6 +98,7 @@ static void connect(void)
   make_status();
 }
 
+
 static void load_list(void)
 {
   uint32_t f0;
