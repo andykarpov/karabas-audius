@@ -88,10 +88,16 @@ pre-buffer for 320 kbit/s. Watch the app size (1,893,424 B of 0x1F0000).
   the ESP radio stays connecting (flags #18): the 307 goes to `*.r2.cloudflarestorage.com`, the
   same Google Trust / GlobalSign chain as api.audius.co. The `stream.url` of the track JSON and most
   mirrors serve the file directly (206) with Let's Encrypt: Ф4 takes it.
-- **Ф4 playback**: the stream URL from the track JSON (`stream.url`, `stream.mirrors`, signed:
-  fetched right before playing; ~520 characters: a long-value capture in the scanner), AUDIO_URL,
-  the next mirror when the radio stays connecting, the end by duration / PLAYED, next / previous,
-  pause, volume, errors.
+- **Ф4 playback** (done, branch f4-play): right before playing, the track is fetched again
+  (`/tracks?id=`: the same "data" array) and its signed `stream.url` (~510 bytes: the scanner
+  has a long-value capture, `JS_LONG`) or a mirror with the same path goes to AUDIO_URL
+  (`net_stream`, `net_source`). A source is dropped on an ESP error or with no data in 20 s (8 s
+  was too short: the sources were restarted one after the other and nothing was heard). The end
+  of a track by PLAYED / RATE -> the next one; Space = AUDIO_PAUSE, +/- = AUDIO_VOLUME, S = stop,
+  Left / Right = track. Board 2026-11-29: plays (the user heard it on the DAC), pause stops the
+  time; the sound starts ~30 s after Enter on the bench (the ESP GET of the track ~7 s at
+  ~12 KB/s, the connect, the 48 KB pre-buffer); some cover hosts (val010.open-audio-validator.com)
+  give #B2: the big cover is loaded after the stream now.
 - **Ф5 covers**: HTTP_GET of the JPEG -> RAM_G (`CMD_LOADIMAGE`), 480 for now playing, 150 thumbs
   in the list, RAM_G budget, null artwork / mirrors.
 - **Ф6 more of Audius**: search text input, genres, trending by time / genre, a user page by

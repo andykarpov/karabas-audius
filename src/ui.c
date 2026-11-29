@@ -533,30 +533,36 @@ static void try_source(void)
   pstate = P_FAIL;
 }
 
+static void big_cover(uint16_t i)
+{
+  if (big_of == i) return;
+#ifdef TEST_JSON
+  big_ok = !no_cover && net_cover(i, BIG_ADDR, 1) == 0;
+#else
+  big_ok = net_cover(i, BIG_ADDR, 1) == 0;
+#endif
+  big_of = i;
+}
+
+// the stream first (the sound starts sooner), then the big cover (a slow or failing cover host
+// would hold the sound back)
 static void play(uint16_t i)
 {
   playing_i = i;
   paused = 0;
-  if (big_of != i) {
-#ifdef TEST_JSON
-    big_ok = !no_cover && net_cover(i, BIG_ADDR, 1) == 0;
-#else
-    big_ok = net_cover(i, BIG_ADDR, 1) == 0;
-#endif
-    big_of = i;
-  }
   memset(&au, 0, sizeof au);
 #ifndef TEST_JSON
   pstate = P_CONNECT;
   wait_draw();                       // "connecting" while the stream URL is fetched
   strcpy(url_buf, track_at(i)->id);  // RAM for bank 2
   psrc = 0;
-  if ((pfail = net_stream(url_buf)) != 0) { zf_audio_stop(); pstate = P_FAIL; return; }
-  try_source();
+  if ((pfail = net_stream(url_buf)) != 0) { zf_audio_stop(); pstate = P_FAIL; }
+  else try_source();
 #else
   fake_play = 1;
   pstate = P_PLAY;
 #endif
+  big_cover(i);
 }
 
 // the player, about 4 times a second: a source that gives no sound in 8 s (or an error) -> the
@@ -570,7 +576,8 @@ static void poll_player(void)
 #endif
   if (pstate == P_CONNECT) {
     if (au.state == 2 || au.state == 3) pstate = P_PLAY;
-    else if (au.state == 5 || frames() - pt0 > 8 * 60) { pfail = au.error ? au.error : 0xC2; try_source(); }
+    else if (au.state == 5) { pfail = au.error ? au.error : 0xC2; try_source(); }
+    else if (!au.buffered && frames() - pt0 > 20 * 60) { pfail = 0xC2; try_source(); }   // no data
     return;
   }
   t = track_at(playing_i);
