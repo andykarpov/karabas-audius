@@ -1,0 +1,230 @@
+#include <string.h>
+#include "ts.h"
+#include "ft.h"
+#include "zifi32.h"
+
+#define CS_ON   0x13           // bit 4: ESP; bit 0 stays 1 (0 hands the bus to the ESP), bit 1: SD off
+#define CS_OFF  0x03
+
+#define C_WR_REGS 0x01
+#define C_RD_REGS 0x02
+#define C_WR_DATA 0x03
+#define C_RD_DATA 0x04
+#define C_W_END   0x07
+#define C_R_END   0x08
+
+#define R_COMMAND 0x00
+#define R_STATUS  0x01
+#define R_STR     0x02         // STRING_TYPE / STRING_SIZE, API, NETSTATE
+#define R_STRDATA 0x03         // STRING_DATA, FEAT
+#define R_SIZE    0x03         // DATA_SIZE (4)
+#define R_OFFSET  0x07         // DATA_OFFSET (4)
+#define R_HANDLE  0x0B
+#define R_OWN_IP  0x30
+
+#define S_IDLE    0x00
+#define S_READY   0x01
+#define S_BUSY    0x02
+#define S_M2S     0x03
+#define S_S2M     0x04
+
+#define CMD_GET_INFO_STR 0x01
+#define CMD_GET_VER      0x02
+#define CMD_NETSTATE     0x11
+#define CMD_SET_URL      0x18
+#define CMD_GET_IP       0x19
+#define CMD_HTTP_GET     0x20
+#define CMD_READ_OBJECT  0xE2
+#define CMD_DELETE_OBJ   0xE3
+
+static uint8_t last_status;
+
+static uint8_t rd8(uint8_t reg)
+{
+  uint8_t v;
+  SPI_CTRL = CS_ON;
+  SPI_DATA = C_RD_REGS;
+  SPI_DATA = reg;
+  (void)SPI_DATA;
+  (void)SPI_DATA;
+  v = SPI_DATA;
+  SPI_CTRL = CS_OFF;
+  return v;
+}
+
+static void rd(uint8_t reg, uint8_t *p, uint8_t n)
+{
+  SPI_CTRL = CS_ON;
+  SPI_DATA = C_RD_REGS;
+  SPI_DATA = reg;
+  (void)SPI_DATA;
+  (void)SPI_DATA;
+  while (n--) *p++ = SPI_DATA;
+  SPI_CTRL = CS_OFF;
+}
+
+static void wr(uint8_t reg, const uint8_t *p, uint8_t n)
+{
+  SPI_CTRL = CS_ON;
+  SPI_DATA = C_WR_REGS;
+  SPI_DATA = reg;
+  (void)SPI_DATA;
+  while (n--) SPI_DATA = *p++;
+  SPI_CTRL = CS_OFF;
+}
+
+static void wr32(uint8_t reg, uint32_t v)
+{
+  wr(reg, (const uint8_t *)&v, 4);   // little endian, as the registers
+}
+
+static uint32_t rd32(uint8_t reg)
+{
+  uint32_t v;
+  rd(reg, (uint8_t *)&v, 4);
+  return v;
+}
+
+static void cmd(uint8_t c)
+{
+  uint8_t b[2];
+  b[0] = c;
+  b[1] = S_IDLE;
+  wr(R_COMMAND, b, 2);
+}
+
+static void end_xfer(uint8_t c)
+{
+  SPI_CTRL = CS_ON;
+  SPI_DATA = c;
+  (void)SPI_DATA;
+  SPI_CTRL = CS_OFF;
+}
+
+// a status that is neither IDLE nor BUSY (nor `also`), or W_TIMEOUT after `timeout` frames
+#define W_TIMEOUT 0xF0
+static uint8_t wait(uint16_t timeout, uint8_t also)
+{
+  uint16_t t0 = ticks;
+  uint8_t s;
+  for (;;) {
+    s = rd8(R_STATUS);
+    if (s != S_IDLE && s != S_BUSY && s != also) return s;
+    if ((uint16_t)(ticks - t0) > timeout) return W_TIMEOUT;
+  }
+}
+
+static uint8_t result(uint8_t s)
+{
+  last_status = s;
+  if (s == S_READY) return ZF_OK;
+  if (s == W_TIMEOUT) return ZF_TIMEOUT;
+  return ZF_ERROR;
+}
+
+static uint8_t run(uint8_t c, uint16_t timeout)
+{
+  cmd(c);
+  return result(wait(timeout, 0xFF));
+}
+
+uint8_t zf_last_status(void) BANKED { return last_status; }
+
+uint8_t zf_detect(zf_info_t *info) BANKED
+{
+  uint8_t s, b[6];
+  memset(info, 0, sizeof(*info));
+  s = rd8(R_STATUS);
+  if (s == 0xFF) return 0;               // nothing drives MISO: no module (Go, Mini)
+  if (s == S_BUSY) {                     // a command left running, or still starting
+    if (wait(50, 0xFF) >= W_TIMEOUT) return 0;
+  }
+  if (run(CMD_GET_VER, 50)) return 0;
+  rd(R_STR, b, 6);
+  info->api = b[0];
+  info->feat = b[1] | (uint16_t)b[2] << 8;
+  info->ver[0] = b[3]; info->ver[1] = b[4]; info->ver[2] = b[5];
+  b[0] = 2;                              // the build string
+  wr(R_STR, b, 1);
+  if (!run(CMD_GET_INFO_STR, 50)) {
+    uint8_t n = rd8(R_STR);
+    if (n > sizeof(info->build) - 1) n = sizeof(info->build) - 1;
+    rd(R_STRDATA, (uint8_t *)info->build, n);
+    info->build[n] = 0;
+  }
+  return 1;
+}
+
+uint8_t zf_netstate(void) BANKED
+{
+  if (run(CMD_NETSTATE, 50)) return 0xFF;
+  return rd8(R_STR);
+}
+
+uint8_t zf_own_ip(char *ip) BANKED
+{
+  uint8_t b[4], i;
+  char *p = ip;
+  ip[0] = 0;
+  if (run(CMD_GET_IP, 50)) return ZF_ERROR;
+  rd(R_OWN_IP, b, 4);
+  if (!(b[0] | b[1] | b[2] | b[3])) return ZF_OK;
+  for (i = 0; i < 4; i++) {
+    uint8_t v = b[i];
+    if (v >= 100) *p++ = '0' + v / 100;
+    if (v >= 10) *p++ = '0' + v / 10 % 10;
+    *p++ = '0' + v % 10;
+    *p++ = i < 3 ? '.' : 0;
+  }
+  return ZF_OK;
+}
+
+uint8_t zf_http_get(const char *url, uint8_t *handle, uint32_t *size) BANKED
+{
+  uint16_t n = (uint16_t)strlen(url);
+  uint8_t s;
+  if (n > 1023) return ZF_ERROR;
+  wr32(R_SIZE, n);
+  cmd(CMD_SET_URL);
+  s = wait(50 * 2, 0xFF);
+  if (s != S_M2S) return result(s);
+  SPI_CTRL = CS_ON;
+  SPI_DATA = C_WR_DATA;
+  (void)SPI_DATA;
+  (void)SPI_DATA;
+  spi_out((const uint8_t *)url, n);
+  SPI_CTRL = CS_OFF;
+  end_xfer(C_W_END);
+  s = wait(50 * 2, S_M2S);
+  if (s != S_READY) return result(s);
+  if ((s = run(CMD_HTTP_GET, 50 * 45))) return s;   // the firmware times out after 30 s of silence
+  *handle = rd8(R_HANDLE);
+  *size = rd32(R_SIZE);
+  return ZF_OK;
+}
+
+uint8_t zf_read_obj(uint8_t handle, uint32_t off, uint8_t *dst, uint16_t n) BANKED
+{
+  uint8_t s;
+  wr(R_HANDLE, &handle, 1);
+  wr32(R_OFFSET, off);
+  wr32(R_SIZE, n);
+  cmd(CMD_READ_OBJECT);
+  s = wait(50 * 2, 0xFF);
+  if (s != S_S2M) return result(s);
+  SPI_CTRL = CS_ON;
+  SPI_DATA = C_RD_DATA;
+  (void)SPI_DATA;
+  (void)SPI_DATA;
+  (void)SPI_DATA;
+  spi_in(dst, n);
+  SPI_CTRL = CS_OFF;
+  end_xfer(C_R_END);
+  return result(wait(50, S_S2M));
+}
+
+void zf_delete_obj(uint8_t handle) BANKED
+{
+  wr(R_HANDLE, &handle, 1);
+  run(CMD_DELETE_OBJ, 50 * 2);
+}

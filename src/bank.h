@@ -10,6 +10,7 @@
 #endif
 
 #define BANK_UI   1      // keyboard, screens
+#define BANK_NET  2      // ZiFi32, JSON, Audius
 
 #ifndef APP_VERSION
 #define APP_VERSION "dev"

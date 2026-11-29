@@ -31,6 +31,11 @@ __sfr __at(0x57) SPI_DATA;
 #define PG_SCRATCH    0x23
 #define PG_BANK(n)    (0x30 + 2 * (n))
 #define WIN3          ((uint8_t *)0xC000)
+#define PG_JSON       0x40    // a 16 KB piece of a response being parsed (net.c)
+#define PG_TRACKS     0x44    // TRACK_PAGES pages of track records, 32 of 512 bytes each
+#define TRACK_PAGES   4
+#define PG_COVER      0x48    // 4 pages: a cover JPEG on its way to the FT812 (up to 64 KB)
+#define COVER_PAGES   4
 
 extern volatile uint16_t ticks;   // frames since start (IM 1 handler of crt0.s)
 extern volatile uint8_t page3;    // the shadow of Page3
