@@ -45,8 +45,10 @@ pre-buffer for 320 kbit/s. Watch the app size (1,893,424 B of 0x1F0000).
   RAM_CMD ring). FT812 800x600 @60 (40 MHz pixel clock), VConfig bit 2 = the FT812 picture. In
   unreal-ng (TSL-VDAC2): text (ROM fonts), gradient, rectangles with round corners, CMD_LOADIMAGE
   of a 150x150 baseline JPEG; **CMD_BUTTON and CMD_PROGRESS stop its coprocessor (REG_CMD_READ =
-  #FFF)**: the UI draws its own controls (rectangles + text), which it wants anyway. Not on the
-  board yet. printf is too big for the common code (3 KB): `src/fmt.c`.
+  #FFF)**: the UI draws its own controls (rectangles + text), which it wants anyway. Board
+  2026-11-29 (Mini G, SD2, from WC): the frame, the JPEG, keys a / Enter / Up all as in the
+  emulator. The Z80 frame interrupt runs at ~0.81 of the FT812 frames (the TS-Conf frame, ~48.7 Hz,
+  against 60 Hz): pace the UI by REG_FRAMES, not by the Z80 ticks. printf is too big for the common code (3 KB): `src/fmt.c`.
 - **Ф2 ESP client + JSON**: ESP probe, Wi-Fi state (a "no Wi-Fi" screen), HTTP_GET into a memory
   object, read by pages; a streaming JSON scanner on the Z80 that keeps fixed records (id, title,
   artist, duration, artwork URL, flags). Host tests with the saved Audius JSON (Z80 model as in
