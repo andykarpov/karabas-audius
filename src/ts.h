@@ -1,0 +1,37 @@
+// TS-Conf registers (ports #nnAF, nn = register) and the memory map.
+// Register numbers and bits after zx-evo pentevo/docs/TSconf and the tsconf RTL.
+#pragma once
+#include <stdint.h>
+
+__sfr __banked __at(0x00AF) TS_VCONFIG;
+__sfr __banked __at(0x0FAF) TS_BORDER;
+__sfr __banked __at(0x10AF) TS_PAGE0;
+__sfr __banked __at(0x11AF) TS_PAGE1;
+__sfr __banked __at(0x12AF) TS_PAGE2;
+__sfr __banked __at(0x13AF) TS_PAGE3;
+__sfr __banked __at(0x20AF) TS_SYSCONFIG;
+__sfr __banked __at(0x21AF) TS_MEMCONFIG;
+__sfr __banked __at(0x2AAF) TS_INTMASK;
+
+// VConfig bit 2: the picture of the FT812 instead of the TS-Conf video (VDAC2; video_top.v vconf[2],
+// on the Karabas the HDMI / VGA mux of the FT812); the frame interrupt then comes from the FT812 frame
+#define VID_FT        0x04
+#define VID_NOGFX     0x20
+
+// Z-controller SPI (zports.v): #77 = chip selects, #57 = data (a write sends a byte, a read returns
+// the byte of the previous exchange and starts one with #FF)
+__sfr __at(0x77) SPI_CTRL;
+__sfr __at(0x57) SPI_DATA;
+#define SPI_FT_ON     0x07    // FT812 CS low
+#define SPI_OFF       0x03    // nothing selected (bit 0 must stay 1)
+
+// Memory map (crt0.s, bank.h): window 0 = common code + data + stack (page #20), windows 1 + 2 = the
+// current bank (pages #30 + 2n, #31 + 2n), window 3 = paged buffers.
+#define PG_COMMON     0x20
+#define PG_SCRATCH    0x23
+#define PG_BANK(n)    (0x30 + 2 * (n))
+#define WIN3          ((uint8_t *)0xC000)
+
+extern volatile uint16_t ticks;   // frames since start (IM 1 handler of crt0.s)
+extern volatile uint8_t page3;    // the shadow of Page3
+#define PAGE3(p) do { page3 = (p); TS_PAGE3 = page3; } while (0)

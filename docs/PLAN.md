@@ -39,10 +39,14 @@ pre-buffer for 320 kbit/s. Watch the app size (1,893,424 B of 0x1F0000).
 
 ## Phases
 
-- **Ф1 skeleton**: SDCC build of an SPG (find a source-available SPG with the ft812sdk in
-  `zx-evo/pentevo/sdk` or the repos of Korochinskiy and take its build flow), FT812 video mode with
-  a standard DE height (640x480 / 800x600), a test frame, exit by reset. Licences of everything
-  vendored. Check in unreal-ng (emu-shot, never on the user display).
+- **Ф1 skeleton** (done, branch f1-skeleton): the frame of karabas-gopher (crt0, banks, mkspg,
+  ihxsplit, PS/2 keyboard of the core, emu-shot), SDCC 4.2, no tslabs SDK libraries: an own FT812
+  driver `src/ft.c` (host commands, the mode table of ft812sdk, the coprocessor list into the
+  RAM_CMD ring). FT812 800x600 @60 (40 MHz pixel clock), VConfig bit 2 = the FT812 picture. In
+  unreal-ng (TSL-VDAC2): text (ROM fonts), gradient, rectangles with round corners, CMD_LOADIMAGE
+  of a 150x150 baseline JPEG; **CMD_BUTTON and CMD_PROGRESS stop its coprocessor (REG_CMD_READ =
+  #FFF)**: the UI draws its own controls (rectangles + text), which it wants anyway. Not on the
+  board yet. printf is too big for the common code (3 KB): `src/fmt.c`.
 - **Ф2 ESP client + JSON**: ESP probe, Wi-Fi state (a "no Wi-Fi" screen), HTTP_GET into a memory
   object, read by pages; a streaming JSON scanner on the Z80 that keeps fixed records (id, title,
   artist, duration, artwork URL, flags). Host tests with the saved Audius JSON (Z80 model as in

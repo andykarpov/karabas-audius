@@ -8,6 +8,22 @@ An Audius client for TS-Conf: SPG, UI on the FT812, network and sound on the ESP
 the Korochinskiy firmware shipped in karabas-go `firmware/esp32-s3`). The plan, the API facts
 (Ф0) and what the ESP firmware gives are in `docs/PLAN.md`; keep it current.
 
+## Build and layout
+
+- `make` -> `build/audius.spg` (SDCC 4.2 `sdcc` / `sdasz80`, Python 3 tools); `make test` = host
+  tests (`tests/host/test_*.c` with gcc, `tests/test_*.py`), seconds; `make emu` = the spg in
+  unreal-ng TSL-VDAC2, headless (emu-shot) -> `build/emu.png`; `tools/emu_dbg.py` = the same plus
+  WebAPI calls (registers, memory) for debugging.
+- Memory map (`src/bank.h`, `src/crt0.s`, from karabas-gopher): window 0 = page #20: common code
+  #0100-#1FFF + data and stack #2000-#3FFF; windows 1 + 2 = code bank n (pages #30 + 2n, #31 + 2n,
+  `BANKED` calls); window 3 = buffers (`PAGE3`). `tools/ihxsplit.py` checks the limits; the common
+  code is small: no printf (`src/fmt.c`).
+- `src/ft.c`: own FT812 driver (SPI #77 = 7 / 3, #57; `spi_out` / `spi_in` OTIR / INIR in crt0.s),
+  the coprocessor list goes into the RAM_CMD ring. Do not use the coprocessor widgets
+  (CMD_BUTTON, CMD_PROGRESS, ...): they stop the FT812 of unreal-ng; draw controls with rectangles
+  and text.
+- `src/kbd*.c`: the PS/2 key buffer of the core (from karabas-gopher, host-tested).
+
 ## Rules
 
 - One branch and one PR per phase of the plan.
