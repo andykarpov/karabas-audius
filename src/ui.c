@@ -66,6 +66,8 @@ static char url_buf[160];
 static uint8_t fake_play, no_cover;
 #endif
 uint8_t dbg_cover = 0xEE;            // the last net_cover result (emu_dbg)
+uint8_t dbg_cover_st;                // the ESP status then
+static char dbg_host[40];
 uint16_t dbg_dl, dbg_dl_max;         // REG_CMD_DL after the last frame, the most seen
 uint16_t dbg_draws;
 static uint8_t dbg_show;             // D: the debug line
@@ -139,17 +141,7 @@ static uint32_t frames(void) { return ft_rd32(FT_REG_FRAMES); }
 
 static void spinner(int16_t cx, int16_t cy)
 {
-  static const int8_t px[8] = { 0, 11, 16, 11, 0, -11, -16, -11 };
-  static const int8_t py[8] = { -16, -11, 0, 11, 16, 11, 0, -11 };
-  uint8_t i, k = (uint8_t)(frames() >> 3) & 7;
-  ft_c(DL_POINT_SIZE(5 * 16));
-  ft_c(DL_BEGIN(FT_POINTS));
-  for (i = 0; i < 8; i++) {
-    uint8_t a = (uint8_t)((i - k) & 7);
-    color(a == 0 ? C_ACCENT : a < 3 ? 0x8A3A1EUL : C_TRACK);
-    ft_c(DL_VERTEX2F(cx + px[i], cy + py[i]));
-  }
-  ft_c(DL_END());
+  ft_spin(cx, cy, C_TRACK, C_ACCENT, 0x8A3A1EUL);
 }
 
 // the cover in RAM_G at its place, or a placeholder with a note
@@ -187,6 +179,7 @@ static void cover(int16_t x, int16_t y, uint16_t size, uint8_t ok, uint8_t big)
 
 static void begin(void)
 {
+  ft_spin_off();                      // spinner() turns it on again in a frame that has one
   ft_c(CMD_DLSTART);
   ft_c(DL_CLEAR_COLOR_RGB(0x12, 0x14, 0x1F));
   ft_c(DL_CLEAR(1, 1, 1));
@@ -208,12 +201,18 @@ static void end(void)
     p = fmt_u32(p, dbg_draws);
     p = fmt_str(p, " dl ");
     p = fmt_u32(p, dbg_dl_max);
-    p = fmt_str(p, " cover #");
-    p = fmt_hex16(p, dbg_cover);
+    p = fmt_str(p, " cov #");
+    p = fmt_hex8(p, dbg_cover);
+    p = fmt_str(p, "/");
+    p = fmt_hex8(p, dbg_cover_st);
+    p = fmt_str(p, " ");
+    p = fmt_str(p, dbg_host);
     p = fmt_str(p, " au ");
     p = fmt_u32(p, au.state);
-    p = fmt_str(p, " #");
-    p = fmt_hex16(p, au.error);
+    p = fmt_str(p, " f#");
+    p = fmt_hex8(p, au.flags);
+    p = fmt_str(p, " e#");
+    p = fmt_hex8(p, au.error);
     p = fmt_str(p, " buf ");
     fmt_u32(p, au.buffered);
     rect(0, 0, W, 18, 0, 0x000000UL);
@@ -450,6 +449,7 @@ static void wait_draw(void)        // one frame drawn now (while something slow 
   for (i = 0; i < 20000 && !ft_idle(); i++) ;
   draw();
   for (i = 0; i < 20000 && !ft_idle(); i++) ;
+  ft_busy();
 }
 
 static void connect(void)
@@ -584,6 +584,13 @@ void ui_main(void) BANKED
       cover_ok = !no_cover && (dbg_cover = net_cover(cursor, COVER_ADDR, 0)) == 0;
 #else
       cover_ok = (dbg_cover = net_cover(cursor, COVER_ADDR, 0)) == 0;
+      dbg_cover_st = zf_last_status();
+      {
+        const char *a = track_at(cursor)->art + 8;   // after https://
+        uint8_t n = 0;
+        while (a[n] && a[n] != '/' && n < sizeof dbg_host - 1) { dbg_host[n] = a[n]; n++; }
+        dbg_host[n] = 0;
+      }
 #endif
       cover_of = cursor;
     }
@@ -596,6 +603,7 @@ void ui_main(void) BANKED
       dbg_draws++;
       draw();
     }
+    ft_busy();
     while (frames() == seen) __asm__("halt");
     seen = frames();
   }

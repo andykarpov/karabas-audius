@@ -35,6 +35,8 @@
 #define FT_REG_CMD_READ 0x3020F8UL
 #define FT_REG_CMD_WRITE 0x3020FCUL
 #define FT_REG_CMD_DL   0x302100UL
+#define FT_REG_MACRO_0  0x3020D8UL
+#define FT_REG_MACRO_1  0x3020DCUL
 #define FT_REG_CMDB_SPACE 0x302574UL
 #define FT_REG_CMDB_WRITE 0x302578UL
 #define FT_ID           0x7C
@@ -53,6 +55,7 @@ enum { FT_640X480_60, FT_800X600_60 };
 #define DL_CLEAR(c,s,t)           (0x26000000UL | ((c) << 2) | ((s) << 1) | (t))
 #define DL_VERTEX_FORMAT(f)       (0x27000000UL | (f))
 #define DL_VERTEX2F(x,y)          (0x40000000UL | ((uint32_t)((x) & 0x7FFF) << 15) | ((y) & 0x7FFF))
+#define DL_MACRO(m)               (0x25000000UL | (m))
 #define DL_BITMAP_HANDLE(h)       (0x05000000UL | (h))
 #define DL_BITMAP_TRANSFORM_A(a)  (0x15000000UL | ((uint32_t)(a) & 0x1FFFF))
 #define DL_BITMAP_TRANSFORM_E(e)  (0x19000000UL | ((uint32_t)(e) & 0x1FFFF))
@@ -114,3 +117,10 @@ void ft_button(int16_t x, int16_t y, int16_t w, int16_t h, uint8_t font, uint16_
 void ft_progress(int16_t x, int16_t y, int16_t w, int16_t h, uint16_t opt, uint16_t v, uint16_t range);
 void ft_number(int16_t x, int16_t y, uint8_t font, uint16_t opt, int32_t n);
 void ft_gradient(int16_t x0, int16_t y0, uint32_t rgb0, int16_t x1, int16_t y1, uint32_t rgb1);
+
+// a spinner that turns while the Z80 waits (for the ESP, a parse): the display list draws its dots
+// with MACRO(0) / MACRO(1) for the bright ones, and ft_busy moves them through REG_MACRO_0 / 1;
+// no new display list is needed. ft_spin: on at cx, cy (r 16), drawn in the list being built.
+void ft_spin(int16_t cx, int16_t cy, uint32_t dim, uint32_t on, uint32_t half);
+void ft_spin_off(void);
+void ft_busy(void);                  // call it often in long loops: it moves the spinner

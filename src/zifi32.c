@@ -118,6 +118,7 @@ static uint8_t wait(uint16_t timeout, uint8_t also)
   for (;;) {
     s = rd8(R_STATUS);
     if (s != S_IDLE && s != S_BUSY && s != also) return s;
+    ft_busy();                         // the spinner turns while the ESP works
     if ((uint16_t)(ticks - t0) > timeout) return W_TIMEOUT;
   }
 }

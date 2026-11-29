@@ -257,3 +257,46 @@ void ft_gradient(int16_t x0, int16_t y0, uint32_t rgb0, int16_t x1, int16_t y1, 
   ft_c2(x1, y1);
   ft_c(rgb1);
 }
+
+// ---- the spinner (ft.h)
+
+static const int8_t spx[8] = { 0, 11, 16, 11, 0, -11, -16, -11 };
+static const int8_t spy[8] = { -16, -11, 0, 11, 16, 11, 0, -11 };
+static int16_t spin_x, spin_y;
+static uint8_t spin_on, spin_k;
+static uint16_t spin_t;
+
+static uint32_t spin_v(uint8_t k)
+{
+  return DL_VERTEX2F(spin_x + spx[k & 7], spin_y + spy[k & 7]);
+}
+
+void ft_busy(void)
+{
+  if (!spin_on || (uint16_t)(ticks - spin_t) < 4) return;
+  spin_t = ticks;
+  spin_k = (spin_k + 1) & 7;
+  ft_wr32(FT_REG_MACRO_0, spin_v(spin_k));
+  ft_wr32(FT_REG_MACRO_1, spin_v(spin_k + 7));
+}
+
+void ft_spin(int16_t cx, int16_t cy, uint32_t dim, uint32_t on, uint32_t half)
+{
+  uint8_t i;
+  spin_x = cx;
+  spin_y = cy;
+  ft_wr32(FT_REG_MACRO_0, spin_v(spin_k));
+  ft_wr32(FT_REG_MACRO_1, spin_v(spin_k + 7));
+  spin_on = 1;
+  ft_c(DL_POINT_SIZE(5 * 16));
+  ft_c(DL_BEGIN(FT_POINTS));
+  ft_c(0x04000000UL | dim);
+  for (i = 0; i < 8; i++) ft_c(spin_v(i));
+  ft_c(0x04000000UL | half);
+  ft_c(DL_MACRO(1));
+  ft_c(0x04000000UL | on);
+  ft_c(DL_MACRO(0));
+  ft_c(DL_END());
+}
+
+void ft_spin_off(void) { spin_on = 0; }

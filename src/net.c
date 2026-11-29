@@ -67,6 +67,7 @@ uint8_t net_fetch(const char *url) BANKED
       break;
     }
     tracks_feed(WIN3, n);
+    ft_busy();
     off += n;
   }
   fetch.count = tracks_end();
