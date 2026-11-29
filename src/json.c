@@ -206,7 +206,8 @@ static void f_str(void)
   uint8_t c;
   if (long_mode) { f_str_long(); return; }
   if (!js.cut) {
-    if (js.vlen == dmax) { overflow(*fp); take(1); return; }   // a byte with no room
+    c = *fp;
+    if (js.vlen == dmax && c != '"' && c != '\\') { overflow(c); take(1); return; }   // no room
     js_rdst = dst + js.vlen;
     js_rroom = dmax - js.vlen;
   } else js_rroom = 0;

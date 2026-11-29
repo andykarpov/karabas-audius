@@ -16,8 +16,10 @@ the Korochinskiy firmware shipped in karabas-go `firmware/esp32-s3`). The plan, 
   WebAPI calls (registers, memory) for debugging.
 - Memory map (`src/bank.h`, `src/crt0.s`, from karabas-gopher): window 0 = page #20: common code
   #0100-#1FFF + data and stack #2000-#3FFF; windows 1 + 2 = code bank n (pages #30 + 2n, #31 + 2n,
-  `BANKED` calls); window 3 = buffers (`PAGE3`). `tools/ihxsplit.py` checks the limits; the common
-  code is small: no printf (`src/fmt.c`).
+  `BANKED` calls); window 3 = buffers (`PAGE3`, the pages in `src/ts.h`: JSON, tracks, hosts, the
+  JPEG cache #A0-#DF). `tools/ihxsplit.py` checks the limits; the common code is small: no printf
+  (`src/fmt.c`). Data + stack share 8 KB (data 6.1 KB in Ф5, `l__DATA` of the map): big buffers go
+  in pages.
 - `src/ft.c`: own FT812 driver (SPI #77 = 7 / 3, #57; `spi_out` / `spi_in` OTIR / INIR in crt0.s),
   the coprocessor list goes into the RAM_CMD ring. Do not use the coprocessor widgets
   (CMD_BUTTON, CMD_PROGRESS, ...): they stop the FT812 of unreal-ng; draw controls with rectangles

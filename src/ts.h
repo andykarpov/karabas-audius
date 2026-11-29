@@ -34,8 +34,12 @@ __sfr __at(0x57) SPI_DATA;
 #define PG_JSON       0x40    // a 16 KB piece of a response being parsed (net.c)
 #define PG_TRACKS     0x44    // TRACK_PAGES pages of track records, 32 of 512 bytes each
 #define TRACK_PAGES   4
-#define PG_COVER      0x48    // 4 pages: a cover JPEG on its way to the FT812 (up to 64 KB)
-#define COVER_PAGES   4
+#define PG_HOSTS      0x48    // the host table (hosts.c)
+#define PG_THUMB      0xA0    // THUMB_SLOTS pages: the cache of the 150x150 JPEGs (net.c), one each
+#define THUMB_SLOTS   32
+#define PG_BIG        0xC0    // BIG_SLOTS x BIG_PAGES: the cache of the 480x480 JPEGs (up to 128 KB)
+#define BIG_SLOTS     4
+#define BIG_PAGES     8
 
 extern volatile uint16_t ticks;   // frames since start (IM 1 handler of crt0.s)
 extern volatile uint8_t page3;    // the shadow of Page3

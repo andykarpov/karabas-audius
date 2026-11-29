@@ -16,7 +16,7 @@ LDFLAGS := -mz80 --no-std-crt0 --code-loc 0x0100 --data-loc 0x2000 -Wl-b_BANK1=0
 # Memory map in src/bank.h: common code in window 0, banks of 32 KB at #4000-#BFFF.
 COMMON  := main.c ft.c fmt.c store.c
 BANK1   := kbd.c kbd_hw.c ui.c font.c cp.c
-BANK2   := zifi32.c net.c json.c audius.c
+BANK2   := zifi32.c net.c json.c audius.c hosts.c
 BANK3   := sd.c config.c ini.c fatfs/ff.c
 SRCS    := $(COMMON) $(BANK1) $(BANK2) $(BANK3)
 OBJS    := $(addprefix $(B)/,$(SRCS:.c=.rel))
@@ -25,7 +25,7 @@ $(addprefix $(B)/,$(BANK2:.c=.rel)): BANKFLAGS = --codeseg BANK2 --constseg BANK
 $(addprefix $(B)/,$(BANK3:.c=.rel)): BANKFLAGS = --codeseg BANK3 --constseg BANK3
 # the parser runs over every byte of a response: speed over size
 $(B)/json.rel $(B)/audius.rel: BANKFLAGS += --opt-code-speed
-HOST_TESTS := kbd fmt ini cp
+HOST_TESTS := kbd fmt ini cp hosts
 EMU_SD  ?= $(HOME)/.local/share/emu-shot/tsconf-sd.img
 
 all: $(B)/audius.spg

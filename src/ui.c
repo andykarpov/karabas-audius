@@ -1,8 +1,8 @@
 // The screens (bank BANK_UI), 640x480 on the FT812. Ф3: the look for approval; the navigation is
 // simple. The strings are UTF-8 here and become the code page of the fonts at the build
 // (tools/cpsrc.py); the track data are UTF-8 and are turned into it by cp_from_utf8.
-//   Browse: the header with tabs, the list (8 rows: title, artist, time), the panel of the track at
-//   the cursor (cover 150x150), the player bar.
+//   Browse: the header with tabs, the list (8 rows: cover, title, artist, time), the panel of the
+//   track at the cursor (cover 150x150), the player bar.
 //   Playing: the 480x480 cover at half size, title, artist, progress, the controls, what is next.
 // Keys: Up / Down / PgUp / PgDn, Enter = play (and the big cover), Tab = the other screen,
 // Space = pause, S = stop, R = load again. make emujson (TEST_JSON): 1 loading, 2 no Wi-Fi settings,
@@ -19,9 +19,13 @@
 #include "cp.h"
 #include "ui.h"
 
-#define COVER_ADDR 0x00000UL      // 150x150 RGB565 (45000 bytes)
-#define BIG_ADDR   0x10000UL      // 480x480 RGB565 (460800 bytes)
+// RAM_G: the covers of the screen shown share 0..#8FFFF: the browse screen has the 150x150 covers
+// of its rows (track i in slot i & 7: the 8 rows are 8 slots), the playing screen the 480x480 one
+// (Tab decodes them again from the JPEG cache of net.c)
+#define THUMB_ADDR(s) ((uint32_t)(s) * 0xB000UL)   // 150x150 RGB565 (45000 bytes) x 8
+#define BIG_ADDR   0x00000UL      // 480x480 RGB565 (460800 bytes)
 #define FONT_ADDR  0x90000UL      // the fonts (res/font*.bin, about 300 KB)
+#define THUMB      36             // the cover of a row
 #define PG_FONT16  0x80           // their SPG pages (Makefile)
 #define PG_FONT20  0x84
 #define PG_FONT28  0x89
@@ -53,8 +57,10 @@ enum { ST_OK, ST_LOADING, ST_NOWIFI, ST_ERROR, ST_NOESP };
 
 static uint8_t screen, state, err_code;
 static uint16_t cursor, top;
-static uint16_t cover_of = 0xFFFF, big_of = 0xFFFF, playing_i = 0xFFFF;
-static uint8_t cover_ok, big_ok, paused;
+static uint16_t thumb_of[8];          // the track whose cover is in slot s, 0xFFFF none
+static uint8_t thumb_ok[8];
+static uint16_t big_of = 0xFFFF, playing_i = 0xFFFF;
+static uint8_t big_ok, paused;
 enum { P_IDLE, P_CONNECT, P_PLAY, P_FAIL };
 static uint8_t pstate, psrc, pfail;   // the player: state, the source tried, why it failed
 static uint32_t pt0;                  // frames when the source was started
@@ -71,8 +77,6 @@ static char url_buf[160];
 static uint8_t fake_play, no_cover;
 #endif
 uint8_t dbg_cover = 0xEE;            // the last net_cover result (emu_dbg)
-uint8_t dbg_cover_st;                // the ESP status then
-static char dbg_host[40];
 uint16_t dbg_dl, dbg_dl_max;         // REG_CMD_DL after the last frame, the most seen
 uint16_t dbg_draws;
 static uint8_t dbg_show;             // D: the debug line
@@ -149,36 +153,35 @@ static void spinner(int16_t cx, int16_t cy)
   ft_spin(cx, cy, C_TRACK, C_ACCENT, 0x8A3A1EUL);
 }
 
-// the cover in RAM_G at its place, or a placeholder with a note
-static void cover(int16_t x, int16_t y, uint16_t size, uint8_t ok, uint8_t big)
+// a square RGB565 bitmap of side src in RAM_G at addr, drawn size x size (bilinear when scaled)
+static void bitmap(uint32_t addr, uint16_t src, int16_t x, int16_t y, uint16_t size)
 {
-  if (!ok) {
-    rect(x, y, x + size, y + size, 8, C_TRACK);
-    text(size > 200 ? FONT_L : FONT_S, x + size / 2, y + size / 2 - (size > 200 ? 20 : 14),
-         OPT_CENTERX, C_DIM, "♪");
-    return;
-  }
+  uint32_t a = (uint32_t)src * 256 / size;
   color(0xFFFFFFUL);
   ft_c(DL_BITMAP_HANDLE(0));
-  if (big) {                          // 480x480 shown at 240x240: bilinear, half size
-    ft_c(DL_BITMAP_SOURCE(BIG_ADDR));
-    ft_c(DL_BITMAP_LAYOUT(FT_RGB565, 480 * 2, 480));
+  ft_c(DL_BITMAP_SOURCE(addr));
+  ft_c(DL_BITMAP_LAYOUT(FT_RGB565, src * 2, src));
+  if (src != size) {                  // SDCC 4.2: a variable filter bit made "set 0, iyh"
     ft_c(DL_BITMAP_SIZE(1, 0, 0, size, size));
-    ft_c(DL_BITMAP_TRANSFORM_A(512));
-    ft_c(DL_BITMAP_TRANSFORM_E(512));
-  } else {
-    ft_c(DL_BITMAP_SOURCE(COVER_ADDR));
-    ft_c(DL_BITMAP_LAYOUT(FT_RGB565, 150 * 2, 150));
-    ft_c(DL_BITMAP_SIZE(0, 0, 0, 150, 150));
-  }
+    ft_c(DL_BITMAP_TRANSFORM_A(a));
+    ft_c(DL_BITMAP_TRANSFORM_E(a));
+  } else ft_c(DL_BITMAP_SIZE(0, 0, 0, size, size));
   ft_c(DL_BEGIN(FT_BITMAPS));
   ft_c(DL_VERTEX2F(x, y));
   ft_c(DL_END());
-  if (big) {
-    ft_c(DL_BITMAP_TRANSFORM_A(256));
-    ft_c(DL_BITMAP_TRANSFORM_E(256));
-  }
+  if (src != size) { ft_c(DL_BITMAP_TRANSFORM_A(256)); ft_c(DL_BITMAP_TRANSFORM_E(256)); }
 }
+
+// the cover of a panel: the bitmap, or a placeholder with a note
+static void cover(int16_t x, int16_t y, uint16_t size, uint8_t ok, uint32_t addr, uint16_t src)
+{
+  if (ok) { bitmap(addr, src, x, y, size); return; }
+  rect(x, y, x + size, y + size, 8, C_TRACK);
+  text(size > 200 ? FONT_L : FONT_S, x + size / 2, y + size / 2 - (size > 200 ? 20 : 14),
+       OPT_CENTERX, C_DIM, "♪");
+}
+
+static uint8_t thumb_here(uint16_t i) { return thumb_of[i & 7] == i && thumb_ok[i & 7]; }
 
 // ---- parts
 
@@ -209,9 +212,9 @@ static void end(void)
     p = fmt_str(p, " cov #");
     p = fmt_hex8(p, dbg_cover);
     p = fmt_str(p, "/");
-    p = fmt_hex8(p, dbg_cover_st);
+    p = fmt_hex8(p, cov_status);
     p = fmt_str(p, " ");
-    p = fmt_str(p, dbg_host);
+    p = fmt_str(p, cov_host);
     p = fmt_str(p, " au ");
     p = fmt_u32(p, au.state);
     p = fmt_str(p, " f#");
@@ -288,10 +291,12 @@ static void list(void)
     text(FONT_XS, LIST_W - 16, y + 5, OPT_RIGHTX, C_DIM, line);
     fmt_u32(line, i + 1);
     text(FONT_XS, 38, y + 5, OPT_RIGHTX, i == playing_i ? C_ACCENT : C_DIM, line);
+    if (thumb_here(i)) bitmap(THUMB_ADDR(i & 7), 150, 46, y + 3, THUMB);
+    else rect(46, y + 3, 46 + THUMB, y + 3 + THUMB, 4, C_TRACK);
     track_strings(i);
-    text(FONT_S, 48, y + 1, 0, i == playing_i ? C_ACCENT : C_TEXT,
-         font_fit(FONT_S, t1, LIST_W - 16 - 10 - tw - 48, line, sizeof line));
-    text(FONT_XS, 48, y + 23, 0, C_DIM, font_fit(FONT_XS, t2, LIST_W - 48 - 24, line, sizeof line));
+    text(FONT_S, 92, y + 1, 0, i == playing_i ? C_ACCENT : C_TEXT,
+         font_fit(FONT_S, t1, LIST_W - 16 - 10 - tw - 92, line, sizeof line));
+    text(FONT_XS, 92, y + 23, 0, C_DIM, font_fit(FONT_XS, t2, LIST_W - 92 - 24, line, sizeof line));
   }
   if (track_count > ROWS) {             // where the page is in the list
     uint16_t h = (ROWS * ROW_H) * ROWS / track_count;
@@ -307,7 +312,7 @@ static void panel(void)
   int16_t x = PANEL_X + 10, y;
   rect(PANEL_X, ROW_Y, W - 10, BAR_Y - 10, 10, C_PANEL);
   if (!track_count) return;
-  cover(PANEL_X + (W - 10 - PANEL_X - 150) / 2, ROW_Y + 12, 150, cover_ok && cover_of == cursor, 0);
+  cover(PANEL_X + (W - 10 - PANEL_X - 150) / 2, ROW_Y + 12, 150, thumb_here(cursor), THUMB_ADDR(cursor & 7), 150);
   track_strings(cursor);
   y = ROW_Y + 172;
   font_wrap2(FONT_S, t1, W - 20 - x, line, t3, sizeof t3);
@@ -406,7 +411,7 @@ static void playing_screen(void)
   begin();
   header();
   if (!track_count) { player_bar(); end(); return; }
-  cover(32, 66, 240, big_ok && big_of == i, 1);
+  cover(32, 66, 240, big_ok && big_of == i, BIG_ADDR, 480);
   track_strings(i);
   font_wrap2(FONT_L, t1, W - 24 - x, line, t3, sizeof t3);
   y = 66;
@@ -497,6 +502,12 @@ static void connect(void)
   state = ns == 2 ? ST_OK : ST_NOWIFI;
 }
 
+static void forget_covers(void)
+{
+  memset(thumb_of, 0xFF, sizeof thumb_of);
+  big_of = 0xFFFF;
+}
+
 static void load_list(void)
 {
   state = ST_LOADING;
@@ -504,7 +515,7 @@ static void load_list(void)
   strcpy(url_buf, url_trending);    // a constant of this bank is gone while bank 2 runs
   net_fetch(url_buf);
   cursor = top = 0;
-  cover_of = big_of = 0xFFFF;
+  forget_covers();
   if (fetch.err) { state = ST_ERROR; err_code = fetch.status; }
   else state = ST_OK;
 }
@@ -528,20 +539,47 @@ static void try_source(void)
   while ((u = net_source(psrc)) != 0) {
     psrc++;
     if (!zf_audio_url(u)) { pstate = P_CONNECT; pt0 = frames(); return; }
+    net_source_result(psrc - 1, 0);
   }
   zf_audio_stop();
   pstate = P_FAIL;
 }
 
-static void big_cover(uint16_t i)
+// one cover job, when the keys leave time for it: the screen shown wants its covers in RAM_G;
+// those in the JPEG cache come at once, the cursor's from the network after 20 quiet frames, the
+// other rows' after 40 (a fetch takes seconds and the keys wait for it)
+static uint8_t cover_job(void)
 {
-  if (big_of == i) return;
+  uint16_t i, n;
+  uint8_t pass, st, s;
+  if (state != ST_OK || !track_count) return 0;
+  if (screen == SCR_PLAYING) {
+    i = playing_i != 0xFFFF ? playing_i : cursor;
+    if (big_of == i || idle < 4) return 0;
+    st = net_cover_state(i, 1);
 #ifdef TEST_JSON
-  big_ok = !no_cover && net_cover(i, BIG_ADDR, 1) == 0;
-#else
-  big_ok = net_cover(i, BIG_ADDR, 1) == 0;
+    if (no_cover) st = COV_NONE;
 #endif
-  big_of = i;
+    big_ok = st != COV_NONE && (dbg_cover = net_cover(i, BIG_ADDR, 1)) == 0;
+    big_of = i;
+    memset(thumb_of, 0xFF, sizeof thumb_of);           // the area is the big cover's now
+    return 1;
+  }
+  for (pass = 0; pass < 2; pass++)
+    for (n = 0; n <= ROWS; n++) {
+      i = n ? top + n - 1 : cursor;                     // the cursor first
+      if (i >= track_count || thumb_of[s = i & 7] == i) continue;
+      st = net_cover_state(i, 0);
+#ifdef TEST_JSON
+      if (no_cover) st = COV_NONE;
+#endif
+      if (st == COV_NET && (!pass || idle < (n ? 40 : 20))) continue;
+      thumb_ok[s] = st != COV_NONE && (dbg_cover = net_cover(i, THUMB_ADDR(s), 0)) == 0;
+      thumb_of[s] = i;
+      big_of = 0xFFFF;
+      return 1;
+    }
+  return 0;
 }
 
 // the stream first (the sound starts sooner), then the big cover (a slow or failing cover host
@@ -562,7 +600,6 @@ static void play(uint16_t i)
   fake_play = 1;
   pstate = P_PLAY;
 #endif
-  big_cover(i);
 }
 
 // the player, about 4 times a second: a source that gives no sound in 8 s (or an error) -> the
@@ -575,9 +612,12 @@ static void poll_player(void)
   if (zf_audio_state(&au)) return;
 #endif
   if (pstate == P_CONNECT) {
-    if (au.state == 2 || au.state == 3) pstate = P_PLAY;
-    else if (au.state == 5) { pfail = au.error ? au.error : 0xC2; try_source(); }
-    else if (!au.buffered && frames() - pt0 > 20 * 60) { pfail = 0xC2; try_source(); }   // no data
+    if (au.state == 2 || au.state == 3) { pstate = P_PLAY; net_source_result(psrc - 1, 1); }
+    else if (au.state == 5 || (!au.buffered && frames() - pt0 > 20 * 60)) {   // an error / no data
+      pfail = au.state == 5 && au.error ? au.error : 0xC2;
+      net_source_result(psrc - 1, 0);
+      try_source();
+    }
     return;
   }
   t = track_at(playing_i);
@@ -593,6 +633,7 @@ void ui_main(void) BANKED
   uint32_t seen;
   TS_BORDER = 0;
   kbd_init();
+  forget_covers();
   if (!ft_init(FT_640X480_60)) {
     TS_BORDER = 2;               // no FT812: red border, stay on the Spectrum screen
     for (;;) __asm__("halt");
@@ -624,7 +665,7 @@ void ui_main(void) BANKED
       case K_PGDN: move(ROWS); break;
       case K_LEFT: if (playing_i != 0xFFFF && playing_i) play(playing_i - 1); break;
       case K_RIGHT: if (playing_i != 0xFFFF && playing_i + 1 < track_count) play(playing_i + 1); break;
-      case K_TAB: screen ^= 1; break;
+      case K_TAB: screen ^= 1; idle = 0; break;
       case K_ENTER: if (track_count) { play(cursor); screen = SCR_PLAYING; } break;
       case ' ':
         if (pstate == P_PLAY) { paused ^= 1; zf_audio_pause(paused); }
@@ -658,30 +699,14 @@ void ui_main(void) BANKED
       case '1': state = ST_LOADING; break;
       case '2': state = ST_NOWIFI; break;
       case '3': state = ST_ERROR; err_code = 0xB2; break;
-      case '4': no_cover ^= 1; cover_of = big_of = 0xFFFF; break;
+      case '4': no_cover ^= 1; forget_covers(); break;
       case '0': state = ST_OK; break;
       case 'p': case 'P': play(cursor); break;
 #endif
       }
     }
-    // the cover of the track at the cursor, once it stays there for a moment
-    if (state == ST_OK && track_count && cover_of != cursor && ++idle > 20) {
-#ifdef TEST_JSON
-      cover_ok = !no_cover && (dbg_cover = net_cover(cursor, COVER_ADDR, 0)) == 0;
-#else
-      cover_ok = (dbg_cover = net_cover(cursor, COVER_ADDR, 0)) == 0;
-      dbg_cover_st = zf_last_status();
-      {
-        const char *a = track_at(cursor)->art + 8;   // after https://
-        uint8_t n = 0;
-        while (a[n] && a[n] != '/' && n < sizeof dbg_host - 1) { dbg_host[n] = a[n]; n++; }
-        dbg_host[n] = 0;
-      }
-#endif
-      cover_of = cursor;
-    }
-#ifndef TEST_JSON
-#endif
+    if (idle < 0xFFFF) idle++;
+    cover_job();
     if (!(frames() & 15)) poll_player();
     if (vol_shown) vol_shown--;
     if (ft_idle()) {
