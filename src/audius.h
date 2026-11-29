@@ -28,6 +28,19 @@ typedef struct {
   uint8_t spare[104];
 } track_t;
 
+// the stream of a track (tracks_stream(1), the request of one track: /tracks?id=...): the signed
+// URL (~520 characters, valid for a while: fetched right before playing) and the mirrors of
+// stream.mirrors (scheme + host), each serving the same path and query
+#define MIRRORS 3
+typedef struct {
+  char url[640];
+  char mirror[MIRRORS][48];
+  uint8_t mirrors;
+  uint8_t cut;                        // 1: the URL did not fit
+} stream_t;
+extern stream_t stream;
+void tracks_stream(uint8_t on);       // 1: capture the stream of the tracks (cleared at each track)
+
 // the parser: fills cur, calls `got` for every track of the "data" array that can be streamed
 typedef void (*track_cb)(const track_t *t);
 void tracks_begin(track_cb got);

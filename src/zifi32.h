@@ -39,3 +39,5 @@ typedef struct {
 uint8_t zf_audio_url(const char *url) BANKED;        // AUDIO_URL: the ESP reads and plays the stream
 uint8_t zf_audio_state(zf_audio_t *a) BANKED;
 void zf_audio_stop(void) BANKED;
+uint8_t zf_audio_pause(uint8_t on) BANKED;            // 1 pause, 0 on
+uint8_t zf_audio_volume(uint8_t att) BANKED;         // attenuation, 0.5 dB steps, #FE silence

@@ -12,14 +12,15 @@
 #define JS_VAL_MAX 160
 
 enum { JS_OBJ_START = 1, JS_OBJ_END, JS_ARR_START, JS_ARR_END, JS_STRING, JS_NUMBER, JS_TRUE,
-       JS_FALSE, JS_NULL };
+       JS_FALSE, JS_NULL, JS_LONG };
 
 // depth = the number of open containers: at JS_*_START / JS_*_END it counts the container itself
 // (its key is key[depth]), at a scalar it counts those around it (its key is key[depth + 1]).
 // key[d] = the key under which container d was entered, "" for array items and the root.
 typedef void (*js_cb)(uint8_t ev);
 // asked when a key has been read (js.key[js.depth + 1]): 0 = skip its value whole (a string, a
-// number or a container with all inside it) without events; NULL = every value is wanted
+// number or a container with all inside it) without events; 1 = wanted; 2 = wanted, and a string
+// value goes into the long buffer of js_long (event JS_LONG instead of JS_STRING); NULL = all wanted
 typedef uint8_t (*js_want)(void);
 
 typedef struct {
@@ -36,3 +37,8 @@ extern js_t js;
 void js_init(js_cb cb, js_want want);
 void js_feed(const uint8_t *p, uint16_t n);
 void js_end(void);                    // flushes a bare number at the very end
+// the long buffer (a string longer than JS_VAL_MAX, e.g. a signed URL): up to max bytes + 0;
+// js_long_len its length after JS_LONG, js_long_cut 1 if it did not fit
+void js_long(char *buf, uint16_t max);
+extern uint16_t js_long_len;
+extern uint8_t js_long_cut;

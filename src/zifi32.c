@@ -38,6 +38,8 @@
 #define CMD_GET_IP       0x19
 #define CMD_HTTP_GET     0x20
 #define CMD_READ_OBJECT  0xE2
+#define CMD_AUDIO_PAUSE  0x94
+#define CMD_AUDIO_VOLUME 0x95
 #define CMD_AUDIO_STOP   0x96
 #define CMD_AUDIO_STATE  0x97
 #define CMD_AUDIO_URL    0x98
@@ -254,6 +256,15 @@ uint8_t zf_audio_state(zf_audio_t *a) BANKED
   rd(R_AUDIO_STATE, (uint8_t *)a, sizeof(zf_audio_t));
   return ZF_OK;
 }
+
+static uint8_t audio_param(uint8_t c, uint8_t v)
+{
+  wr(R_AUDIO_FORMAT, &v, 1);           // ESP_REG_AUDIO_PARAM: the same register
+  return run(c, 50 * 2);
+}
+
+uint8_t zf_audio_pause(uint8_t on) BANKED { return audio_param(CMD_AUDIO_PAUSE, on); }
+uint8_t zf_audio_volume(uint8_t att) BANKED { return audio_param(CMD_AUDIO_VOLUME, att); }
 
 void zf_audio_stop(void) BANKED
 {

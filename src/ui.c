@@ -55,6 +55,11 @@ static uint8_t screen, state, err_code;
 static uint16_t cursor, top;
 static uint16_t cover_of = 0xFFFF, big_of = 0xFFFF, playing_i = 0xFFFF;
 static uint8_t cover_ok, big_ok, paused;
+enum { P_IDLE, P_CONNECT, P_PLAY, P_FAIL };
+static uint8_t pstate, psrc, pfail;   // the player: state, the source tried, why it failed
+static uint32_t pt0;                  // frames when the source was started
+static uint8_t volume = 0;            // attenuation in 0.5 dB steps (0 = full)
+static uint16_t vol_shown;            // frames to show the volume
 static uint16_t idle;                 // frames since the cursor moved
 static zf_info_t esp;
 static zf_audio_t au;
@@ -331,6 +336,17 @@ static uint16_t elapsed(void)
   return au.rate ? (uint16_t)(au.played / au.rate) : 0;
 }
 
+// the state of the player instead of the time, or NULL while it plays
+static const char *pstatus(void)
+{
+  if (pstate == P_CONNECT) return "соединение…";
+  if (pstate == P_FAIL) {
+    fmt_hex8(fmt_str(t3, "нет потока #"), pfail);
+    return t3;
+  }
+  return 0;
+}
+
 static void player_bar(void)
 {
   track_t *t;
@@ -349,6 +365,10 @@ static void player_bar(void)
        font_fit(FONT_XS, t2, 440 - font_width(FONT_XS, t3), line, sizeof line));
   t = track_at(playing_i);
   bar(50, BAR_Y + 32, 500, 4, elapsed(), t->duration, C_ACCENT);
+  if (pstatus()) {
+    text(FONT_XS, W - 18, BAR_Y + 24, OPT_RIGHTX, pstate == P_FAIL ? C_BAD : C_DIM, pstatus());
+    return;
+  }
   p = fmt_mss(line, elapsed());
   p = fmt_str(p, " / ");
   fmt_mss(p, t->duration);
@@ -404,11 +424,14 @@ static void playing_screen(void)
   }
   p = fmt_u32(p, t->plays);
   fmt_str(p, " прослушиваний");
-  text(FONT_XS, x, y, 0, C_DIM, line);
+  text(FONT_XS, x, y, 0, C_DIM, font_fit(FONT_XS, line, W - 24 - x, t3, sizeof t3));
   // the progress
   bar(x, 254, W - 24, 6, playing_i == i ? elapsed() : 0, t->duration, C_ACCENT);
-  fmt_mss(line, playing_i == i ? elapsed() : 0);
-  text(FONT_XS, x, 266, 0, C_DIM, line);
+  if (playing_i == i && pstatus()) text(FONT_XS, x, 266, 0, pstate == P_FAIL ? C_BAD : C_DIM, pstatus());
+  else {
+    fmt_mss(line, playing_i == i ? elapsed() : 0);
+    text(FONT_XS, x, 266, 0, C_DIM, line);
+  }
   fmt_mss(line, t->duration);
   text(FONT_XS, W - 24, 266, OPT_RIGHTX, C_DIM, line);
   // the controls
@@ -420,6 +443,14 @@ static void playing_screen(void)
   ft_c(DL_END());
   play_icon(x + 146, 317, 24, playing_i == i && !paused);
   skip_icon(x + 242, 318, 22, 1);
+  if (vol_shown) {
+    if (volume) {
+      p = fmt_str(line, "Громкость –");
+      p = fmt_u32(p, volume / 2);
+      fmt_str(p, volume & 1 ? ",5 дБ" : " дБ");
+    } else fmt_str(line, "Громкость: полная");
+    text(FONT_XS, x + 158, 366, OPT_CENTERX, C_DIM, line);
+  }
   // what is next
   if (i + 1 < track_count) {
     track_strings(i + 1);
@@ -431,7 +462,7 @@ static void playing_screen(void)
     text(FONT_XS, x, 392, 0, C_DIM, line);
   }
   rect(0, BAR_Y, W, H, 0, C_BAR);
-  text(FONT_XS, 18, BAR_Y + 15, 0, C_DIM, "Tab — к списку   Пробел — пауза   S — стоп   Влево / вправо — трек");
+  text(FONT_XS, 18, BAR_Y + 15, 0, C_DIM, "Tab — список   Пробел — пауза   S — стоп   Влево/вправо — трек   +/– звук");
   end();
 }
 
@@ -490,28 +521,70 @@ static void move(int16_t d)
   idle = 0;
 }
 
+// the next source of the stream (stream.url, then the mirrors): AUDIO_URL; P_FAIL when none is left
+static void try_source(void)
+{
+  const char *u;
+  while ((u = net_source(psrc)) != 0) {
+    psrc++;
+    if (!zf_audio_url(u)) { pstate = P_CONNECT; pt0 = frames(); return; }
+  }
+  zf_audio_stop();
+  pstate = P_FAIL;
+}
+
+static void big_cover(uint16_t i)
+{
+  if (big_of == i) return;
+#ifdef TEST_JSON
+  big_ok = !no_cover && net_cover(i, BIG_ADDR, 1) == 0;
+#else
+  big_ok = net_cover(i, BIG_ADDR, 1) == 0;
+#endif
+  big_of = i;
+}
+
+// the stream first (the sound starts sooner), then the big cover (a slow or failing cover host
+// would hold the sound back)
 static void play(uint16_t i)
 {
-  char *p;
   playing_i = i;
   paused = 0;
-  if (big_of != i) {
-#ifdef TEST_JSON
-    big_ok = !no_cover && net_cover(i, BIG_ADDR, 1) == 0;
-#else
-    big_ok = net_cover(i, BIG_ADDR, 1) == 0;
-#endif
-    big_of = i;
-  }
+  memset(&au, 0, sizeof au);
 #ifndef TEST_JSON
-  p = fmt_str(url_buf, API_BASE "/tracks/");
-  p = fmt_str(p, track_at(i)->id);
-  fmt_str(p, "/stream?" APP_NAME_Q);
-  zf_audio_url(url_buf);
+  pstate = P_CONNECT;
+  wait_draw();                       // "connecting" while the stream URL is fetched
+  strcpy(url_buf, track_at(i)->id);  // RAM for bank 2
+  psrc = 0;
+  if ((pfail = net_stream(url_buf)) != 0) { zf_audio_stop(); pstate = P_FAIL; }
+  else try_source();
 #else
-  (void)p;
   fake_play = 1;
+  pstate = P_PLAY;
 #endif
+  big_cover(i);
+}
+
+// the player, about 4 times a second: a source that gives no sound in 8 s (or an error) -> the
+// next one; the end of the track (the radio path would start it again) -> the next track
+static void poll_player(void)
+{
+  track_t *t;
+  if (playing_i == 0xFFFF || pstate == P_IDLE || pstate == P_FAIL) return;
+#ifndef TEST_JSON
+  if (zf_audio_state(&au)) return;
+#endif
+  if (pstate == P_CONNECT) {
+    if (au.state == 2 || au.state == 3) pstate = P_PLAY;
+    else if (au.state == 5) { pfail = au.error ? au.error : 0xC2; try_source(); }
+    else if (!au.buffered && frames() - pt0 > 20 * 60) { pfail = 0xC2; try_source(); }   // no data
+    return;
+  }
+  t = track_at(playing_i);
+  if (t->duration && (uint32_t)(au.rate ? au.played / au.rate : 0) >= t->duration) {
+    if (playing_i + 1 < track_count) play(playing_i + 1);
+    else { zf_audio_stop(); playing_i = 0xFFFF; pstate = P_IDLE; }
+  }
 }
 
 void ui_main(void) BANKED
@@ -553,11 +626,24 @@ void ui_main(void) BANKED
       case K_RIGHT: if (playing_i != 0xFFFF && playing_i + 1 < track_count) play(playing_i + 1); break;
       case K_TAB: screen ^= 1; break;
       case K_ENTER: if (track_count) { play(cursor); screen = SCR_PLAYING; } break;
-      case ' ': paused ^= 1; break;
+      case ' ':
+        if (pstate == P_PLAY) { paused ^= 1; zf_audio_pause(paused); }
+        break;
+      case '+': case '=':
+        if (volume >= 4) volume -= 4; else volume = 0;
+        zf_audio_volume(volume);
+        vol_shown = 120;
+        break;
+      case '-':
+        if (volume < 80) volume += 4;
+        zf_audio_volume(volume);
+        vol_shown = 120;
+        break;
       case 'd': case 'D': dbg_show ^= 1; break;
       case 's': case 'S':
         zf_audio_stop();
         playing_i = 0xFFFF;
+        pstate = P_IDLE;
 #ifdef TEST_JSON
         fake_play = 0;
 #endif
@@ -595,8 +681,9 @@ void ui_main(void) BANKED
       cover_of = cursor;
     }
 #ifndef TEST_JSON
-    if (playing_i != 0xFFFF && !(frames() & 15)) zf_audio_state(&au);
 #endif
+    if (!(frames() & 15)) poll_player();
+    if (vol_shown) vol_shown--;
     if (ft_idle()) {
       dbg_dl = ft_rd16(FT_REG_CMD_DL);
       if (dbg_dl > dbg_dl_max) dbg_dl_max = dbg_dl;
