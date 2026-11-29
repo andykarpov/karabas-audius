@@ -38,6 +38,11 @@
 #define CMD_GET_IP       0x19
 #define CMD_HTTP_GET     0x20
 #define CMD_READ_OBJECT  0xE2
+#define CMD_AUDIO_STOP   0x96
+#define CMD_AUDIO_STATE  0x97
+#define CMD_AUDIO_URL    0x98
+#define R_AUDIO_FORMAT   0x02
+#define R_AUDIO_STATE    0x10
 #define CMD_DELETE_OBJ   0xE3
 
 static uint8_t last_status;
@@ -113,6 +118,7 @@ static uint8_t wait(uint16_t timeout, uint8_t also)
   for (;;) {
     s = rd8(R_STATUS);
     if (s != S_IDLE && s != S_BUSY && s != also) return s;
+    ft_busy();                         // the spinner turns while the ESP works
     if ((uint16_t)(ticks - t0) > timeout) return W_TIMEOUT;
   }
 }
@@ -201,10 +207,12 @@ uint8_t zf_join(const char *ssid, const char *pass) BANKED
   return zf_netstate() == 2 ? ZF_OK : ZF_ERROR;
 }
 
-uint8_t zf_http_get(const char *url, uint8_t *handle, uint32_t *size) BANKED
+// SET_URL: the URL as a host DMA write; the ESP32-S3 slave DMA takes whole 32-bit words, so the
+// bytes are padded with zeros to a multiple of 4 (DATA_SIZE is the length itself)
+static uint8_t set_url(const char *url)
 {
   uint16_t n = (uint16_t)strlen(url);
-  uint8_t s;
+  uint8_t s, pad;
   if (n > 1023) return ZF_ERROR;
   wr32(R_SIZE, n);
   cmd(CMD_SET_URL);
@@ -215,14 +223,41 @@ uint8_t zf_http_get(const char *url, uint8_t *handle, uint32_t *size) BANKED
   (void)SPI_DATA;
   (void)SPI_DATA;
   spi_out((const uint8_t *)url, n);
+  for (pad = (uint8_t)(-n & 3); pad; pad--) SPI_DATA = 0;
   SPI_CTRL = CS_OFF;
   end_xfer(C_W_END);
-  s = wait(50 * 2, S_M2S);
-  if (s != S_READY) return result(s);
+  return result(wait(50 * 2, S_M2S));
+}
+
+uint8_t zf_http_get(const char *url, uint8_t *handle, uint32_t *size) BANKED
+{
+  uint8_t s;
+  if ((s = set_url(url))) return s;
   if ((s = run(CMD_HTTP_GET, 50 * 45))) return s;   // the firmware times out after 30 s of silence
   *handle = rd8(R_HANDLE);
   *size = rd32(R_SIZE);
   return ZF_OK;
+}
+
+uint8_t zf_audio_url(const char *url) BANKED
+{
+  uint8_t s, fmt = 0;                // the format from the Content-Type
+  if ((s = set_url(url))) return s;
+  wr(R_AUDIO_FORMAT, &fmt, 1);
+  return run(CMD_AUDIO_URL, 50 * 2);
+}
+
+uint8_t zf_audio_state(zf_audio_t *a) BANKED
+{
+  uint8_t s;
+  if ((s = run(CMD_AUDIO_STATE, 50))) return s;
+  rd(R_AUDIO_STATE, (uint8_t *)a, sizeof(zf_audio_t));
+  return ZF_OK;
+}
+
+void zf_audio_stop(void) BANKED
+{
+  run(CMD_AUDIO_STOP, 50 * 2);
 }
 
 uint8_t zf_read_obj(uint8_t handle, uint32_t off, uint8_t *dst, uint16_t n) BANKED

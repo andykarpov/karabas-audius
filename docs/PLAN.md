@@ -72,10 +72,26 @@ pre-buffer for 320 kbit/s. Watch the app size (1,893,424 B of 0x1F0000).
     list out; x10 / 2 (80 MHz, ft812sdk mode 4) draws them all.
   - Speed to do (Ф3 / Ф6): pages of 10 tracks (offset), a newer ESP firmware (PS off), key handling
     of the parser in asm.
-- **Ф3 UI frames** (user approval): track list (trending / search), now playing (cover, title,
-  artist, progress, volume), status line; keys; a font with Cyrillic in RAM_G (`CMD_SETFONT2`).
-- **Ф4 playback**: AUDIO_URL with `/v1/tracks/{id}/stream`, the end by duration, next / previous,
-  pause, volume, errors (gated, unavailable, network).
+- **Ф3 UI** (done, branch f3-ui; the look approved by the user 2026-11-29): 640x480 at 48 / 2 MHz
+  (the boot menu modes of the firmware; 800x600 at 80 MHz is out of the FT812 spec, at 40 / 1 it
+  drops lines of text). Fonts: Noto Sans 16 / 20 / 28 bold (+ DejaVu for missing glyphs) as L4
+  bitmaps (`tools/mkfont.py`, `res/FONTS.md` licences) in a code page of CP1125 letters +
+  typography (`tools/codepage.py`); two FT812 handles per size, both CMD_SETFONT2 with first
+  character 0 (the high font has code c in cell c - 128, #80 in cell #7F); text in runs
+  (`src/font.c`); UTF-8 -> code page `src/cp.c`; ui.c strings converted at the build
+  (`tools/cpsrc.py`). Screens in bank 1: browse (8 rows, panel with the 150 cover, player bar),
+  playing (480 cover at half size, bilinear), loading / no Wi-Fi / error / no cover states. Board
+  2026-11-29: the frames as in the emulator, no coprocessor fault (unreal-ng faults on custom font
+  CMD_TEXT nearly every frame: ft_idle resets the coprocessor), DL up to 5 KB, covers load (one
+  failed once), the spinner turns while the Z80 waits (MACRO(0/1) moved through REG_MACRO_0/1 by
+  `ft_busy` in the ESP wait loops). **Playback through `/v1/tracks/{id}/stream` does not start**:
+  the ESP radio stays connecting (flags #18): the 307 goes to `*.r2.cloudflarestorage.com`, the
+  same Google Trust / GlobalSign chain as api.audius.co. The `stream.url` of the track JSON and most
+  mirrors serve the file directly (206) with Let's Encrypt: Ф4 takes it.
+- **Ф4 playback**: the stream URL from the track JSON (`stream.url`, `stream.mirrors`, signed:
+  fetched right before playing; ~520 characters: a long-value capture in the scanner), AUDIO_URL,
+  the next mirror when the radio stays connecting, the end by duration / PLAYED, next / previous,
+  pause, volume, errors.
 - **Ф5 covers**: HTTP_GET of the JPEG -> RAM_G (`CMD_LOADIMAGE`), 480 for now playing, 150 thumbs
   in the list, RAM_G budget, null artwork / mirrors.
 - **Ф6 more of Audius**: search text input, genres, trending by time / genre, a user page by

@@ -25,3 +25,17 @@ uint8_t zf_http_get(const char *url, uint8_t *handle, uint32_t *size) BANKED;
 // n (1..16384) bytes of the object from off into dst (RAM: window 3 or the data area)
 uint8_t zf_read_obj(uint8_t handle, uint32_t off, uint8_t *dst, uint16_t n) BANKED;
 void zf_delete_obj(uint8_t handle) BANKED;
+
+// the audio player of the ESP (doc/esp32-audio.md of the firmware): its state registers 0x10..0x2C
+typedef struct {
+  uint8_t state;           // 0 idle, 1 wait, 2 play, 3 drain, 4 ended, 5 error
+  uint8_t fmt, channels, flags;     // flags: 1 seekable, 2 paused, 4 end, 8 radio, 0x10 connecting
+  uint32_t free, rate, played, total, buffered;
+  uint16_t underruns;
+  uint8_t error, bits;
+  uint32_t bitrate;
+} zf_audio_t;
+
+uint8_t zf_audio_url(const char *url) BANKED;        // AUDIO_URL: the ESP reads and plays the stream
+uint8_t zf_audio_state(zf_audio_t *a) BANKED;
+void zf_audio_stop(void) BANKED;

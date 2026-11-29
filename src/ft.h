@@ -34,12 +34,15 @@
 #define FT_REG_ADAPTIVE_FRAMERATE 0x30257CUL
 #define FT_REG_CMD_READ 0x3020F8UL
 #define FT_REG_CMD_WRITE 0x3020FCUL
+#define FT_REG_CMD_DL   0x302100UL
+#define FT_REG_MACRO_0  0x3020D8UL
+#define FT_REG_MACRO_1  0x3020DCUL
 #define FT_REG_CMDB_SPACE 0x302574UL
 #define FT_REG_CMDB_WRITE 0x302578UL
 #define FT_ID           0x7C
 
 // video modes (index into the table of ft.c)
-enum { FT_640X480_57, FT_800X600_60, FT_1024X768_59 };
+enum { FT_640X480_60, FT_800X600_60 };
 
 // display list words
 #define DL_DISPLAY()              0x00000000UL
@@ -52,6 +55,10 @@ enum { FT_640X480_57, FT_800X600_60, FT_1024X768_59 };
 #define DL_CLEAR(c,s,t)           (0x26000000UL | ((c) << 2) | ((s) << 1) | (t))
 #define DL_VERTEX_FORMAT(f)       (0x27000000UL | (f))
 #define DL_VERTEX2F(x,y)          (0x40000000UL | ((uint32_t)((x) & 0x7FFF) << 15) | ((y) & 0x7FFF))
+#define DL_MACRO(m)               (0x25000000UL | (m))
+#define DL_BITMAP_HANDLE(h)       (0x05000000UL | (h))
+#define DL_BITMAP_TRANSFORM_A(a)  (0x15000000UL | ((uint32_t)(a) & 0x1FFFF))
+#define DL_BITMAP_TRANSFORM_E(e)  (0x19000000UL | ((uint32_t)(e) & 0x1FFFF))
 #define DL_BITMAP_SOURCE(a)       (0x01000000UL | ((a) & 0x3FFFFFUL))
 #define DL_BITMAP_LAYOUT(f,s,h)   (0x07000000UL | ((uint32_t)(f) << 19) | ((uint32_t)((s) & 0x3FF) << 9) | ((h) & 0x1FF))
 #define DL_BITMAP_SIZE(fi,wx,wy,w,h) (0x08000000UL | ((uint32_t)(fi) << 20) | ((uint32_t)(wx) << 19) | \
@@ -75,6 +82,7 @@ enum { FT_BITMAPS = 1, FT_POINTS, FT_LINES, FT_LINE_STRIP, FT_EDGE_STRIP_R, FT_E
 #define CMD_NUMBER    0xFFFFFF2EUL
 #define CMD_ROMFONT   0xFFFFFF3FUL
 #define CMD_LOADIMAGE 0xFFFFFF24UL
+#define CMD_SETFONT2  0xFFFFFF3BUL
 #define OPT_CENTERX   0x0200
 #define OPT_CENTERY   0x0400
 #define OPT_CENTER    0x0600
@@ -97,13 +105,22 @@ void ft_wrmem(uint32_t a, const void *p, uint16_t n);
 void ft_rdmem(uint32_t a, void *p, uint16_t n);
 
 // coprocessor list: words are collected in RAM and sent by ft_flush (also when the list is full)
-void ft_c(uint32_t w);
+void ft_c(uint32_t w);                          // a word: a display list command or a parameter
+void ft_cmd(uint32_t w);                        // the first word of a coprocessor command
 void ft_c2(uint16_t lo, uint16_t hi);          // one word of two halves
 void ft_cstr(const char *s);                    // a string with its 0, padded to 4
 void ft_flush(void);
-uint8_t ft_idle(void);                          // 1 when the coprocessor has run every command
+uint8_t ft_idle(void);                          // 1 when the coprocessor has run every command (a fault: reset)
+extern uint8_t ft_faults;                       // coprocessor resets so far
 void ft_text(int16_t x, int16_t y, uint8_t font, uint16_t opt, const char *s);
 void ft_button(int16_t x, int16_t y, int16_t w, int16_t h, uint8_t font, uint16_t opt, const char *s);
 void ft_progress(int16_t x, int16_t y, int16_t w, int16_t h, uint16_t opt, uint16_t v, uint16_t range);
 void ft_number(int16_t x, int16_t y, uint8_t font, uint16_t opt, int32_t n);
 void ft_gradient(int16_t x0, int16_t y0, uint32_t rgb0, int16_t x1, int16_t y1, uint32_t rgb1);
+
+// a spinner that turns while the Z80 waits (for the ESP, a parse): the display list draws its dots
+// with MACRO(0) / MACRO(1) for the bright ones, and ft_busy moves them through REG_MACRO_0 / 1;
+// no new display list is needed. ft_spin: on at cx, cy (r 16), drawn in the list being built.
+void ft_spin(int16_t cx, int16_t cy, uint32_t dim, uint32_t on, uint32_t half);
+void ft_spin_off(void);
+void ft_busy(void);                  // call it often in long loops: it moves the spinner

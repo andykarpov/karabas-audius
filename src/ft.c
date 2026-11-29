@@ -8,16 +8,20 @@ typedef struct {
   uint16_t vfp, vs, vbp, vv;
 } ft_mode_t;
 
-// f_mul x 8 MHz (FT_CLK of the board) = system clock, / div = pixel clock (ft812sdk modes 0, 4, 7)
+// f_mul x 8 MHz (FT_CLK of the board) = system clock, / div = pixel clock. The two modes of the
+// boot menu (karabas-go-firmware lib/ft812/ft812.c), the ones the monitors took, the FT812 within its
+// 60 MHz: 640x480 at 48 / 2 (two render clocks a pixel: dense frames are safe) with the VESA line and
+// 500 lines; 800x600 VESA at 40 / 1 (one clock a pixel: it drops lines of a dense text list; at
+// 80 / 2 the firmware saw dropped pixels and stray rectangles).
 static const ft_mode_t modes[] = {
-  { 6, 2, 16,  96,  48,  640, 11, 2, 31, 480 },   // 640x480 @57 Hz, 24 MHz pixel clock
-  {10, 2, 40, 128,  88,  800,  1, 4, 23, 600 },   // 800x600 @60 Hz, 40 MHz from 80 MHz: 2 render
-                                                  // clocks a pixel (x5 / 1 left lines of text out)
-  { 8, 1, 24, 136, 160, 1024,  3, 6, 29, 768 },   // 1024x768 @59 Hz, 64 MHz
+  { 6, 2, 16,  96,  48,  640,  2, 2, 16, 480 },   // 640x480 @60 Hz, 24 MHz
+  { 5, 1, 40, 128,  88,  800,  1, 4, 23, 600 },   // 800x600 @60 Hz, 40 MHz
 };
 
 uint16_t ft_w, ft_h;
 static uint16_t cmd_wp;            // REG_CMD_WRITE as we last wrote it
+static void recover(void);
+#include <string.h>
 
 static uint8_t hdr[4];
 
@@ -119,37 +123,74 @@ uint8_t ft_init(uint8_t m)
 #define CL_WORDS 256
 static uint32_t cl[CL_WORDS];
 static uint16_t cl_n;              // words in cl
+static uint16_t cl_mark;           // where the command being added starts (ft_cmd)
 
-// the list goes into the ring RAM_CMD (4 KB) at REG_CMD_WRITE, wrapped; REG_CMD_WRITE is moved
-// after each piece, so the coprocessor starts on it while the rest is written
-void ft_flush(void)
+// words of cl into the ring RAM_CMD (4 KB) at REG_CMD_WRITE: it waits for room for all of them,
+// writes them (in two parts at the end of the ring) and moves REG_CMD_WRITE once, so the
+// coprocessor never sees a part of a command (unreal-ng then read a string past the end: faults)
+// 0: the coprocessor had a fault (it was reset; the words are dropped)
+static uint8_t send(uint16_t words)
 {
   uint8_t *p = (uint8_t *)cl;
-  uint16_t n = cl_n * 4, k, room, rp;
-  while (n) {
-    do {
-      rp = ft_rd16(FT_REG_CMD_READ);
-      if (rp == 0xFFF) { cl_n = 0; return; }   // coprocessor fault: the list is lost
-      room = 4092 - ((cmd_wp - rp) & 4095);
-    } while (!room);
-    k = n < room ? n : room;
-    if (k > 4096 - cmd_wp) k = 4096 - cmd_wp;
-    ft_wrmem(FT_RAM_CMD + cmd_wp, p, k);
-    cmd_wp = (cmd_wp + k) & 4095;
-    ft_wr16(FT_REG_CMD_WRITE, cmd_wp);
-    p += k;
-    n -= k;
-  }
-  cl_n = 0;
+  uint16_t n = words * 4, k, rp;
+  if (!n) return 1;
+  do {
+    rp = ft_rd16(FT_REG_CMD_READ);
+    if (rp == 0xFFF) { recover(); return 0; }
+  } while (4092 - ((cmd_wp - rp) & 4095) < n);
+  k = 4096 - cmd_wp;
+  if (k > n) k = n;
+  ft_wrmem(FT_RAM_CMD + cmd_wp, p, k);
+  if (k < n) ft_wrmem(FT_RAM_CMD, p + k, n - k);
+  cmd_wp = (cmd_wp + n) & 4095;
+  ft_wr16(FT_REG_CMD_WRITE, cmd_wp);
+  return 1;
+}
+
+void ft_flush(void)
+{
+  send(cl_n);
+  cl_n = cl_mark = 0;
+}
+
+uint8_t ft_faults;
+
+// a coprocessor fault (REG_CMD_READ = #FFF, e.g. a JPEG it cannot decode) stops it for good: reset
+// it (REG_CPURESET) and its FIFO, so the next display list runs again
+static void recover(void)
+{
+  ft_wr8(FT_REG_CPURESET, 1);
+  ft_wr16(FT_REG_CMD_READ, 0);
+  ft_wr16(FT_REG_CMD_WRITE, 0);
+  ft_wr16(FT_REG_CMD_DL, 0);
+  ft_wr8(FT_REG_CPURESET, 0);
+  cmd_wp = 0;
+  ft_faults++;
 }
 
 uint8_t ft_idle(void)
 {
-  return ft_rd16(FT_REG_CMD_READ) == cmd_wp;
+  uint16_t rp = ft_rd16(FT_REG_CMD_READ);
+  if (rp == 0xFFF) { recover(); return 1; }
+  return rp == cmd_wp;
 }
 
 void ft_c(uint32_t w)
 {
+  if (cl_n == CL_WORDS) {
+    if (cl_mark && send(cl_mark)) {   // send the whole commands, keep the one being added
+      cl_n -= cl_mark;
+      memmove(cl, cl + cl_mark, cl_n * 4);
+      cl_mark = 0;
+    } else ft_flush();             // one command longer than the list (image data): in parts;
+                                   // or a fault: all dropped
+  }
+  cl[cl_n++] = w;
+}
+
+void ft_cmd(uint32_t w)
+{
+  cl_mark = cl_n == CL_WORDS ? 0 : cl_n;
   if (cl_n == CL_WORDS) ft_flush();
   cl[cl_n++] = w;
 }
@@ -176,7 +217,7 @@ void ft_cstr(const char *s)
 
 void ft_text(int16_t x, int16_t y, uint8_t font, uint16_t opt, const char *s)
 {
-  ft_c(CMD_TEXT);
+  ft_cmd(CMD_TEXT);
   ft_c2(x, y);
   ft_c2(font, opt);
   ft_cstr(s);
@@ -184,7 +225,7 @@ void ft_text(int16_t x, int16_t y, uint8_t font, uint16_t opt, const char *s)
 
 void ft_button(int16_t x, int16_t y, int16_t w, int16_t h, uint8_t font, uint16_t opt, const char *s)
 {
-  ft_c(CMD_BUTTON);
+  ft_cmd(CMD_BUTTON);
   ft_c2(x, y);
   ft_c2(w, h);
   ft_c2(font, opt);
@@ -193,7 +234,7 @@ void ft_button(int16_t x, int16_t y, int16_t w, int16_t h, uint8_t font, uint16_
 
 void ft_progress(int16_t x, int16_t y, int16_t w, int16_t h, uint16_t opt, uint16_t v, uint16_t range)
 {
-  ft_c(CMD_PROGRESS);
+  ft_cmd(CMD_PROGRESS);
   ft_c2(x, y);
   ft_c2(w, h);
   ft_c2(opt, v);
@@ -202,7 +243,7 @@ void ft_progress(int16_t x, int16_t y, int16_t w, int16_t h, uint16_t opt, uint1
 
 void ft_number(int16_t x, int16_t y, uint8_t font, uint16_t opt, int32_t n)
 {
-  ft_c(CMD_NUMBER);
+  ft_cmd(CMD_NUMBER);
   ft_c2(x, y);
   ft_c2(font, opt);
   ft_c((uint32_t)n);
@@ -210,9 +251,52 @@ void ft_number(int16_t x, int16_t y, uint8_t font, uint16_t opt, int32_t n)
 
 void ft_gradient(int16_t x0, int16_t y0, uint32_t rgb0, int16_t x1, int16_t y1, uint32_t rgb1)
 {
-  ft_c(CMD_GRADIENT);
+  ft_cmd(CMD_GRADIENT);
   ft_c2(x0, y0);
   ft_c(rgb0);
   ft_c2(x1, y1);
   ft_c(rgb1);
 }
+
+// ---- the spinner (ft.h)
+
+static const int8_t spx[8] = { 0, 11, 16, 11, 0, -11, -16, -11 };
+static const int8_t spy[8] = { -16, -11, 0, 11, 16, 11, 0, -11 };
+static int16_t spin_x, spin_y;
+static uint8_t spin_on, spin_k;
+static uint16_t spin_t;
+
+static uint32_t spin_v(uint8_t k)
+{
+  return DL_VERTEX2F(spin_x + spx[k & 7], spin_y + spy[k & 7]);
+}
+
+void ft_busy(void)
+{
+  if (!spin_on || (uint16_t)(ticks - spin_t) < 4) return;
+  spin_t = ticks;
+  spin_k = (spin_k + 1) & 7;
+  ft_wr32(FT_REG_MACRO_0, spin_v(spin_k));
+  ft_wr32(FT_REG_MACRO_1, spin_v(spin_k + 7));
+}
+
+void ft_spin(int16_t cx, int16_t cy, uint32_t dim, uint32_t on, uint32_t half)
+{
+  uint8_t i;
+  spin_x = cx;
+  spin_y = cy;
+  ft_wr32(FT_REG_MACRO_0, spin_v(spin_k));
+  ft_wr32(FT_REG_MACRO_1, spin_v(spin_k + 7));
+  spin_on = 1;
+  ft_c(DL_POINT_SIZE(5 * 16));
+  ft_c(DL_BEGIN(FT_POINTS));
+  ft_c(0x04000000UL | dim);
+  for (i = 0; i < 8; i++) ft_c(spin_v(i));
+  ft_c(0x04000000UL | half);
+  ft_c(DL_MACRO(1));
+  ft_c(0x04000000UL | on);
+  ft_c(DL_MACRO(0));
+  ft_c(DL_END());
+}
+
+void ft_spin_off(void) { spin_on = 0; }

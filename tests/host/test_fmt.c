@@ -15,5 +15,6 @@ int main(void)
   fmt_ascii(b, "Ab \xD0\xA1\xF0\x9F\x8E\xAE!", 20); CHECK_STR(b, "Ab ?" "?!");   /* not a trigraph */
   fmt_ascii(b, "abcdef", 3); CHECK_STR(b, "abc...");
   fmt_ascii(b, "abc", 3); CHECK_STR(b, "abc");
+  fmt_hex8(b, 0xB2); CHECK_STR(b, "B2");
   DONE();
 }
