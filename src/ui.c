@@ -84,6 +84,8 @@ static uint16_t thumb_of[8];          // the record whose cover is in slot s (re
 static uint8_t thumb_ok[8];
 static uint16_t big_of = 0xFFFF;      // the record whose 480x480 cover is in RAM_G
 static uint16_t prec = 0xFFFF;        // the record of the track of the player, 0xFFFF none
+#define SOLO_REC LIST_REC(LISTS, 0)   // the record of a playing track whose list was fetched again
+#define IN_LIST(r) ((r) / TRACKS_MAX < LISTS)
 static uint8_t big_ok, paused;
 enum { P_IDLE, P_CONNECT, P_PLAY, P_FAIL };
 static uint8_t pstate, psrc, pfail;   // the player: state, the source tried, why it failed
@@ -602,7 +604,7 @@ static void playing_screen(void)
   }
   // what is next in the list of the track
   pi = r % TRACKS_MAX;
-  if (pi + 1 < list_n[r / TRACKS_MAX]) {
+  if (IN_LIST(r) && pi + 1 < list_n[r / TRACKS_MAX]) {
     track_strings(r + 1);
     p = fmt_str(line, "Далее: ");
     font_fit(FONT_XS, t2, 140, t3, sizeof t3);
@@ -678,12 +680,28 @@ static void list_url(uint8_t l)
   fmt_str(p, "&" APP_NAME_Q);
 }
 
+
+// list l is fetched again: a cover of its old records is not theirs any more; the playing track
+// keeps its record in SOLO_REC (it plays to its end, no next one)
+static void list_gone(uint8_t l)
+{
+  uint8_t s, k;
+  for (s = 0; s < 8; s++) if (thumb_of[s] / TRACKS_MAX == l) thumb_of[s] = 0xFFFF;
+  if (big_of / TRACKS_MAX == l) big_of = 0xFFFF;
+  if (prec == 0xFFFF || prec / TRACKS_MAX != l) return;
+  for (k = 0; k < 4; k++) {                 // 512 bytes through t1, 128 at a time
+    memcpy(t1, (uint8_t *)track_at(prec) + k * 128, 128);
+    memcpy((uint8_t *)track_at(SOLO_REC) + k * 128, t1, 128);
+  }
+  prec = SOLO_REC;
+}
+
 // list l from the start, or its next page (more)
 static void fetch_list(uint8_t l, uint8_t more)
 {
   uint16_t had;
   list_cur = l;
-  if (!more) { off_of[l] = 0; cur_of[l] = top_of[l] = 0; list_n[l] = 0; }
+  if (!more) { off_of[l] = 0; cur_of[l] = top_of[l] = 0; list_n[l] = 0; list_gone(l); }
   had = list_n[l];
   if (more) more_now = 1; else state = ST_LOADING;
   wait_draw();
@@ -831,7 +849,7 @@ static void poll_player(void)
   }
   t = track_at(prec);
   if (t->duration && (uint32_t)(au.rate ? au.played / au.rate : 0) >= t->duration) {
-    if (prec % TRACKS_MAX + 1 < list_n[prec / TRACKS_MAX]) play(prec + 1);
+    if (IN_LIST(prec) && prec % TRACKS_MAX + 1 < list_n[prec / TRACKS_MAX]) play(prec + 1);
     else stop();
   }
 }
@@ -896,9 +914,9 @@ static void key(uint16_t k)
   case K_DOWN: if (is_list()) move(1); else gmove(1); return;
   case K_PGUP: if (is_list()) move(-ROWS); else gmove(-ROWS); return;
   case K_PGDN: if (is_list()) move(ROWS); else gmove(ROWS); return;
-  case K_LEFT: if (prec != 0xFFFF && prec % TRACKS_MAX) play(prec - 1); return;
+  case K_LEFT: if (prec != 0xFFFF && IN_LIST(prec) && prec % TRACKS_MAX) play(prec - 1); return;
   case K_RIGHT:
-    if (prec != 0xFFFF && prec % TRACKS_MAX + 1 < list_n[prec / TRACKS_MAX]) play(prec + 1);
+    if (prec != 0xFFFF && IN_LIST(prec) && prec % TRACKS_MAX + 1 < list_n[prec / TRACKS_MAX]) play(prec + 1);
     return;
   case K_ESC:
     if (screen == SCR_PLAYING) screen = SCR_BROWSE;

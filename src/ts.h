@@ -36,8 +36,9 @@ __sfr __at(0x57) SPI_DATA;
 #define TRACK_PAGES   4
 #define LISTS         4       // trending, search, genre, artist (net.h)
 #define PG_HOSTS      0x48    // the host table (hosts.c)
-#define PG_THUMB      0xA0    // THUMB_SLOTS pages: the cache of the 150x150 JPEGs (net.c), one each
-#define THUMB_SLOTS   32
+// #A0: the record of a track that plays while its list is fetched again (ui.c, record LISTS * 128)
+#define PG_THUMB      0xA1    // THUMB_SLOTS pages: the cache of the 150x150 JPEGs (net.c), one each
+#define THUMB_SLOTS   31
 #define PG_BIG        0xC0    // BIG_SLOTS x BIG_PAGES: the cache of the 480x480 JPEGs (up to 128 KB)
 #define BIG_SLOTS     4
 #define BIG_PAGES     8
