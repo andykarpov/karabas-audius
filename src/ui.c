@@ -60,7 +60,8 @@
 #define C_BAD    0xE5484DUL
 
 enum { SCR_BROWSE, SCR_PLAYING };
-enum { ST_OK, ST_LOADING, ST_NOWIFI, ST_ERROR, ST_NOESP };
+enum { ST_OK, ST_LOADING, ST_NOWIFI, ST_ERROR, ST_NOESP, ST_JOINING, ST_NOJOIN };
+// ST_NOWIFI: no network settings; ST_NOJOIN: the network of the settings did not give an address
 
 enum { TAB_TREND, TAB_SEARCH, TAB_GENRE };
 #define V_GENRES 0xFE                 // view: the genre picker (else a list L_*)
@@ -289,7 +290,7 @@ static void header(void)
     x += w + 22;
   }
   // the network: a dot and the name of the Wi-Fi
-  color(state == ST_NOWIFI || state == ST_NOESP ? C_BAD : C_OK);
+  color(state == ST_NOWIFI || state == ST_NOESP || state == ST_NOJOIN ? C_BAD : C_OK);
   ft_c(DL_POINT_SIZE(4 * 16));
   ft_c(DL_BEGIN(FT_POINTS));
   ft_c(DL_VERTEX2F(W - 18, 22));
@@ -525,6 +526,13 @@ static void browse(void)
   case ST_NOWIFI:
     message(W / 2, "Нет настроек Wi-Fi", "Нет /zifi/gopher.ini на SD: задайте сеть в karabas gopher (F9 — Wi-Fi)", 0);
     break;
+  case ST_JOINING:
+  case ST_NOJOIN:
+    cp_from_utf8(t3, wcfg.ssid, 40);
+    fmt_str(fmt_str(fmt_str(line, "Сеть «"), t3), state == ST_JOINING ? "»" : "» из /zifi/gopher.ini.  R — ещё раз");
+    message(W / 2, state == ST_JOINING ? "Подключаюсь к Wi-Fi…" : "Не удалось подключиться к Wi-Fi", line,
+            state == ST_JOINING);
+    break;
   case ST_ERROR:
     fmt_str(fmt_hex8(fmt_str(t3, "Audius не ответил (код #"), err_code), ")");
     message(W / 2, t3, "R — попробовать снова", 0);
@@ -635,18 +643,23 @@ static void wait_draw(void)        // one frame drawn now (while something slow 
   ft_busy();
 }
 
+// the network: joined at once when the ESP is not on it. AP_CONNECT ends before the address comes
+// (about 11 s after an ESP reset, which every core start makes): the state is polled up to 20 s
 static void connect(void)
 {
-  uint8_t ns = zf_netstate();
+  uint8_t ns = zf_netstate(), i;
+  uint32_t t;
   if (ns != 2) {
-    if (wifi_cfg_read() && wcfg.autoconn) {
-      zf_join(wcfg.ssid, wcfg.pass);
-      ns = zf_netstate();
-    }
+    if (!wifi_cfg_read() || !wcfg.autoconn) { state = ST_NOWIFI; return; }
+    state = ST_JOINING;
+    wait_draw();
+    zf_join(wcfg.ssid, wcfg.pass);
+    for (i = 0; i < 20 && (ns = zf_netstate()) != 2; i++)
+      for (t = frames(); frames() - t < 60; ) { ft_busy(); __asm__("halt"); }
   }
   ip[0] = 0;
   if (ns == 2) zf_own_ip(ip);
-  state = ns == 2 ? ST_OK : ST_NOWIFI;
+  state = ns == 2 ? ST_OK : ST_NOJOIN;
 }
 
 static void forget_covers(void)

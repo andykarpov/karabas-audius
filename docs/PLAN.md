@@ -139,6 +139,11 @@ pre-buffer for 320 kbit/s. Watch the app size (1,893,424 B of 0x1F0000).
     be given the API Terms and the Privacy Policy (the READMEs link them); no AI training, no
     scraping. The README says the client is unofficial and not affiliated with Audius.
   - The D key (diagnostic line) stays, documented.
+  - The Wi-Fi join: AP_CONNECT ends before the address comes (about 11 s after the ESP reset that
+    every core start makes): the state is polled up to 20 s ("Подключаюсь к Wi-Fi…"); a failed join
+    says so with the network name and R (it said "no Wi-Fi settings" before).
+  - Board 2026-11-30 (1.0.0, cold start after a core load): join, list, playback, search during
+    playback with covers.
 
 ## Open
 
