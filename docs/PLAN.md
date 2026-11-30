@@ -131,14 +131,19 @@ pre-buffer for 320 kbit/s. Watch the app size (1,893,424 B of 0x1F0000).
     #B2): the TCP window is 16 segments and the firmware had 16 Wi-Fi dynamic RX buffers, all held by
     the slowly read stream. 32 buffers (the ESP-IDF default): lists and covers load while it plays
     (board, ESP log clean). Korochinskiy PR, karabas-go release on the user's go.
-- **Ф7 release 1.0**: board check (Mini G), Audius API terms and brand rules checked, README
-  en / ru, karabas-go `software/`.
+- **Ф7 release 1.0**: board check (Mini G), README en / ru, GitHub release v1.0.0
+  (`karabas_audius.spg`), karabas-go `software/karabas_audius.spg` + `docs/howto.md`.
+  - Audius API Terms (PDF of https://audius.co/legal/api-terms, last updated 2 July 2025) read:
+    no API key or registration is required by them, no rate limits stated, no brand rules; content
+    may be cached for the session only (our covers live in RAM until the app ends); the users must
+    be given the API Terms and the Privacy Policy (the READMEs link them); no AI training, no
+    scraping. The README says the client is unofficial and not affiliated with Audius.
+  - The D key (diagnostic line) stays, documented.
 
 ## Open
 
-- Audius API terms / brand rules, `app_name` vs an API key (before a release).
 - 320 kbit/s on a weak Wi-Fi (the bench radio dipped to 5..8 KB/s, 40 KB/s needed; HTTP_GET ran at
-  ~12 KB/s on the bench with ZiFi32 939d224).
-- Report to Korochinskiy: TLS to api.audius.co fails (GTS / GlobalSign chain) while the bundle is
-  FULL; maybe the cross-signed root.
-- Z80 RAM for 64 KB of JSON: read the memory object in pages, keep only the records.
+  ~12 KB/s on the bench): the sound starts ~30 s after Enter.
+- Playlists (heavy JSON: 10 trending playlists = 405 KB).
+- Korochinskiy PRs #6 (TLS cross-signed chains) and #7 (32 Wi-Fi RX buffers): open; karabas-go ships
+  our build with both (#82, #83).
