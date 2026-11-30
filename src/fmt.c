@@ -64,3 +64,30 @@ char *fmt_ascii(char *d, const char *s, uint8_t max)
   *d = 0;
   return d;
 }
+
+// a code page string (tools/codepage.py) -> UTF-8, percent-encoded for a URL query
+char *fmt_urlenc(char *d, const char *s)
+{
+  static const char hex[] = "0123456789ABCDEF";
+  uint8_t c, b[2], n, i;
+  uint16_t u;
+  while ((c = (uint8_t)*s++) != 0) {
+    if (c < 0x80) u = c;
+    else if (c < 0xB0) u = 0x410 + (c - 0x80);          // А..Я а..п
+    else if (c >= 0xE0 && c < 0xF0) u = 0x440 + (c - 0xE0);   // р..я
+    else if (c == 0xF0) u = 0x401;                        // Ё
+    else if (c == 0xF1) u = 0x451;                        // ё
+    else continue;
+    if (u < 0x80) { b[0] = (uint8_t)u; n = 1; }
+    else { b[0] = 0xC0 | (uint8_t)(u >> 6); b[1] = 0x80 | (u & 0x3F); n = 2; }
+    for (i = 0; i < n; i++) {
+      c = b[i];
+      if ((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') ||
+          c == '-' || c == '_' || c == '.' || c == '~') *d++ = (char)c;
+      else { *d++ = '%'; *d++ = hex[c >> 4]; *d++ = hex[c & 15]; }
+    }
+  }
+  *d = 0;
+  return d;
+}
+

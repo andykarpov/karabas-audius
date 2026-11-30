@@ -3,7 +3,7 @@
 
 int main(void)
 {
-  char b[32], *e;
+  char b[128], *e;
   e = fmt_u32(b, 0); CHECK_STR(b, "0"); CHECK_EQ(e - b, 1);
   fmt_u32(b, 4294967295u); CHECK_STR(b, "4294967295");
   fmt_hex16(b, 0x1A0F); CHECK_STR(b, "1A0F");
@@ -16,5 +16,8 @@ int main(void)
   fmt_ascii(b, "abcdef", 3); CHECK_STR(b, "abc...");
   fmt_ascii(b, "abc", 3); CHECK_STR(b, "abc");
   fmt_hex8(b, 0xB2); CHECK_STR(b, "B2");
+  fmt_urlenc(b, "Drum & Bass/x~"); CHECK_STR(b, "Drum%20%26%20Bass%2Fx~");
+  fmt_urlenc(b, "\x8C\xE3\xA7\xEB\xAA\xA0 \xF0\xF1\xEF\x9F\xB0"); /* Музыка Ёёя Я, … dropped */
+  CHECK_STR(b, "%D0%9C%D1%83%D0%B7%D1%8B%D0%BA%D0%B0%20%D0%81%D1%91%D1%8F%D0%AF");
   DONE();
 }

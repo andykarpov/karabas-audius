@@ -70,7 +70,7 @@ def track(r, i):
         'stream_conditions': None,
         'tags': words(r, 4),
         'title': words(r, r.randint(1, 30)),
-        'user': {'artwork': {'150x150': 'https://nope/150.jpg', 'mirrors': ['https://decoy']}, 'handle': 'h%d_%s' % (i, words(r, 1)),
+        'user': {'id': ''.join(r.choice('abcXYZ0129') for _ in range(r.randint(3, 20))), 'artwork': {'150x150': 'https://nope/150.jpg', 'mirrors': ['https://decoy']}, 'handle': 'h%d_%s' % (i, words(r, 1)),
                  'name': words(r, r.randint(1, 12)), 'profile_picture': {'150x150': 'https://pp/x.jpg'},
                  'follower_count': r.randint(0, 99999), 'is_verified': r.random() > 0.5},
         'followee_reposts': [], 'bpm': r.choice([None, 120.5, 98]), 'mood': None,
@@ -98,7 +98,8 @@ def expected(data):
         lines.append('\t'.join([esc(cut(val_cut(t['id']), 16)), str(t['duration']), str(t['play_count']),
                                 str(flags), esc(cut(val_cut(t['title']), 128)),
                                 esc(cut(val_cut(t['user']['name']), 64)),
-                                esc(cut(val_cut(t['user']['handle']), 32)),
+                                esc(cut(val_cut(t['user']['handle']), 32)) + '/' +
+                                esc(cut(val_cut(t['user']['id']), 16)),
                                 esc(cut(val_cut(t['genre']), 32)), esc(art), ' '.join(map(esc, am))]))
     return lines
 

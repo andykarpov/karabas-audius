@@ -6,7 +6,8 @@
 #include "hosts.h"
 
 fetch_t fetch;
-uint16_t track_count;
+uint8_t list_cur;
+uint16_t list_n[LISTS];
 
 #define PIECE 0x4000
 
@@ -26,7 +27,7 @@ static void got(const track_t *t)
     h[0] = host_add(t->art);
     for (k = 0; k < art_mirrors.n && k + 1 < ART_HOSTS; k++) h[k + 1] = host_add(art_mirrors.host[k]);
   }
-  r = track_at(track_count);
+  r = track_at(LIST_REC(list_cur, track_count));
   memcpy(r, t, sizeof(track_t));
   memcpy(r->art_host, h, sizeof h);
   track_count++;
@@ -53,7 +54,7 @@ uint8_t net_stream(const char *id) BANKED
   stream.url[0] = 0;
   stream.mirrors = 0;
   tracks_stream(1);
-  r = net_fetch(src);
+  r = net_fetch(src, 0);
   tracks_stream(0);
   only_stream = 0;
   if (r) return r;
@@ -96,12 +97,13 @@ const char *net_source(uint8_t k) BANKED
 
 #ifdef TEST_JSON
 // make emujson: the response is in the SPG (page #5F = its size, #60.. = the JSON, tools/mkjsonpages.py)
-uint8_t net_fetch(const char *url) BANKED
+uint8_t net_fetch(const char *url, uint8_t more) BANKED
 {
   uint32_t off = 0, size;
   uint16_t n;
   (void)url;
   memset(&fetch, 0, sizeof fetch);
+  if (more) return 0;                      // one page in the test
   track_count = 0;
   PAGE3(0x5F);
   size = *(uint32_t *)WIN3;
@@ -118,13 +120,13 @@ uint8_t net_fetch(const char *url) BANKED
 }
 #else
 
-uint8_t net_fetch(const char *url) BANKED
+uint8_t net_fetch(const char *url, uint8_t more) BANKED
 {
   uint8_t h, r;
   uint32_t off = 0, size;
   uint16_t n;
   memset(&fetch, 0, sizeof fetch);
-  if (!only_stream) track_count = 0;
+  if (!only_stream && !more) track_count = 0;
   if ((r = zf_http_get(url, &h, &size))) {
     fetch.err = r; fetch.step = 1; fetch.status = zf_last_status();
     return r;

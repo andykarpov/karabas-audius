@@ -32,8 +32,9 @@ __sfr __at(0x57) SPI_DATA;
 #define PG_BANK(n)    (0x30 + 2 * (n))
 #define WIN3          ((uint8_t *)0xC000)
 #define PG_JSON       0x40    // a 16 KB piece of a response being parsed (net.c)
-#define PG_TRACKS     0x44    // TRACK_PAGES pages of track records, 32 of 512 bytes each
+#define PG_TRACKS     0x90    // LISTS x TRACK_PAGES pages of track records, 32 of 512 bytes each
 #define TRACK_PAGES   4
+#define LISTS         4       // trending, search, genre, artist (net.h)
 #define PG_HOSTS      0x48    // the host table (hosts.c)
 #define PG_THUMB      0xA0    // THUMB_SLOTS pages: the cache of the 150x150 JPEGs (net.c), one each
 #define THUMB_SLOTS   32

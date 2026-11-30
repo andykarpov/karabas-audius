@@ -24,7 +24,7 @@ static void got(const track_t *t)
   put(t->id); printf("\t%u\t%lu\t%u\t", t->duration, (unsigned long)t->plays, t->flags);
   put(t->title); putchar('\t');
   put(t->artist); putchar('\t');
-  put(t->handle); putchar('\t');
+  put(t->handle); putchar('/'); put(t->user_id); putchar('\t');
   put(t->genre); putchar('\t');
   put(t->art);
   { uint8_t i; for (i = 0; i < art_mirrors.n; i++) { putchar(i ? ' ' : '\t'); put(art_mirrors.host[i]); } }
