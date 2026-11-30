@@ -8,17 +8,21 @@ typedef struct {
   uint16_t vfp, vs, vbp, vv;
 } ft_mode_t;
 
-// f_mul x 8 MHz (FT_CLK of the board) = system clock, / div = pixel clock. The two modes of the
-// boot menu (karabas-go-firmware lib/ft812/ft812.c), the ones the monitors took, the FT812 within its
-// 60 MHz: 640x480 at 48 / 2 (two render clocks a pixel: dense frames are safe) with the VESA line and
-// 500 lines; 800x600 VESA at 40 / 1 (one clock a pixel: it drops lines of a dense text list; at
-// 80 / 2 the firmware saw dropped pixels and stray rectangles).
+// f_mul x 8 MHz (FT_CLK of the board, 7.97 MHz from the PLL of the core) = system clock, / div =
+// pixel clock. 640x480 at 56 / 2 = 28 MHz (two render clocks a pixel: dense frames are safe; the
+// FT812 within its 60 MHz) with the VESA frame (525 lines: 480 + 10 + 2 + 33) and a longer line (888
+// clocks: 640 + 24 + 108 + 116): 31.5 kHz, 60 Hz. The 24 MHz modes (48 / 2: 800 x 500 of the old
+// firmware boot menu, 762 x 525) gave a monitor no picture through the HDMI of TS-Conf (kg_hdmi_ft of
+// the modules makes its pixel clock from the measured FT_CLK: 24, 28, 32, 40 ... MHz); 28 and
+// 32 MHz (64 / 2) worked, 2026-11-30. 800x600 VESA at 40 / 1 (one clock a pixel: it drops lines
+// of a dense text list; at 80 / 2 the firmware saw dropped pixels).
 static const ft_mode_t modes[] = {
-  { 6, 2, 16,  96,  48,  640,  2, 2, 16, 480 },   // 640x480 @60 Hz, 24 MHz
-  { 5, 1, 40, 128,  88,  800,  1, 4, 23, 600 },   // 800x600 @60 Hz, 40 MHz
+  { 7, 2, 24, 108, 116,  640, 10, 2, 33, 480 },   // 640x480 @60 Hz, 28 MHz, 888 x 525
+  { 5, 1, 40, 128,  88,  800,  1, 4, 23, 600 },   // 800x600 @60 Hz, 40 MHz, 1056 x 628
 };
 
 uint16_t ft_w, ft_h;
+uint8_t ft_tries;                  // clock starts that missed the clock of the mode (3: all)
 static uint16_t cmd_wp;            // REG_CMD_WRITE as we last wrote it
 static void recover(void);
 #include <string.h>
@@ -73,21 +77,58 @@ uint8_t ft_rd8(uint32_t a) { ft_rdmem(a, hdr, 1); return hdr[0]; }
 uint16_t ft_rd16(uint32_t a) { ft_rdmem(a, hdr, 2); return *(uint16_t *)hdr; }
 uint32_t ft_rd32(uint32_t a) { ft_rdmem(a, hdr, 4); return *(uint32_t *)hdr; }
 
-uint8_t ft_init(uint8_t m)
+// waits n frames of the TS-Conf video (20.48 ms: 448 x 320 at 7 MHz), interrupts on (ticks, crt0.s)
+static void wait_ticks(uint8_t n)
 {
-  const ft_mode_t *md = &modes[m];
   uint16_t t;
+  __asm__("ei");
+  for (t = ticks; (uint16_t)(ticks - t) < n; ) __asm__("halt");
+}
+
+// The clock start of the firmware boot menu (karabas-go-firmware lib/ft812, ft_power_up): host
+// commands with pauses (SLEEP: the PLL stopped, CLKSEL only works then; CLKEXT may reset the chip;
+// ACTIVE: the PLL locks), then REG_ID / REG_CPURESET and the system clock checked against the
+// frames of TS-Conf. Sent back to back they may be lost (the SPI of TS-Conf runs at 14 MHz, the FT812
+// wants 11 MHz until its clock runs) and the PLL stays at another clock. The Z80 has no PD_N: PWRDOWN / ACTIVE is the reset.
+static uint8_t clock_up(uint8_t mul)
+{
+  uint16_t t;
+  uint32_t c, want;
   hcmd(0x43, 0);                   // PWRDOWN
-  hcmd(0x00, 0);                   // ACTIVE
+  wait_ticks(2);
+  hcmd(0x00, 0);                   // ACTIVE: out of PWRDOWN
+  wait_ticks(3);
   hcmd(0x42, 0);                   // SLEEP
-  hcmd(0x44, 0);                   // CLKEXT: FT_CLK of the board
-  hcmd(0x61, md->mul | 0x40);      // CLKSEL: x mul, PLL range 1
+  wait_ticks(2);
+  hcmd(0x44, 0);                   // CLKEXT: FT_CLK of the board (8 MHz)
+  wait_ticks(2);
+  hcmd(0x61, mul | (mul * 8 > 42 ? 0x40 : 0));   // CLKSEL: x mul, PLL range 1 above 42 MHz
+  wait_ticks(2);
   hcmd(0x00, 0);                   // ACTIVE
-  hcmd(0x68, 0);                   // RST_PULSE
+  wait_ticks(3);                   // PLL lock
   for (t = 0; ft_rd8(FT_REG_ID) != FT_ID; )
     if (++t == 0) return 0;
   for (t = 0; ft_rd16(FT_REG_CPURESET); )
     if (++t == 0) return 0;
+  // REG_CLOCK over 10 frames (204.8 ms): mul x 8 MHz x 0.2048 s = mul x 1638400, within 5 %
+  wait_ticks(1);
+  c = ft_rd32(FT_REG_CLOCK);
+  wait_ticks(10);
+  c = ft_rd32(FT_REG_CLOCK) - c;
+  want = (uint32_t)mul * 1638400UL;
+  return c > want - want / 20 && c < want + want / 20;
+}
+
+uint8_t ft_init(uint8_t m)
+{
+  const ft_mode_t *md = &modes[m];
+  // three tries as the firmware; after them the mode is set anyway (an emulator may not count
+  // REG_CLOCK), but the FT812 must answer
+  for (ft_tries = 0; ft_tries < 3 && !clock_up(md->mul); ft_tries++)
+    ;
+  if (ft_rd8(FT_REG_ID) != FT_ID || ft_rd16(FT_REG_CPURESET))
+    return 0;
+  ft_wr32(FT_REG_FREQUENCY, (uint32_t)md->mul * 8000000UL);   // the timers and the audio of the chip
   ft_wr16(FT_REG_HCYCLE, md->hfp + md->hs + md->hbp + md->hv);
   ft_wr16(FT_REG_HOFFSET, md->hfp + md->hs + md->hbp);
   ft_wr16(FT_REG_HSYNC0, md->hfp);

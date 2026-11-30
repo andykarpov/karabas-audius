@@ -10,6 +10,8 @@
 #define FT_RAM_CMD      0x308000UL
 #define FT_REG_ID       0x302000UL
 #define FT_REG_FRAMES   0x302004UL
+#define FT_REG_CLOCK    0x302008UL
+#define FT_REG_FREQUENCY 0x30200CUL
 #define FT_REG_CPURESET 0x302020UL
 #define FT_REG_HCYCLE   0x30202CUL
 #define FT_REG_HOFFSET  0x302030UL
@@ -89,6 +91,7 @@ enum { FT_BITMAPS = 1, FT_POINTS, FT_LINES, FT_LINE_STRIP, FT_EDGE_STRIP_R, FT_E
 #define OPT_RIGHTX    0x0800
 #define OPT_FLAT      0x0100
 
+extern uint8_t ft_tries;         // ft_init: clock starts that missed the mode clock (3: all)
 extern uint16_t ft_w, ft_h;      // the size of the current mode
 
 void spi_out(const uint8_t *p, uint16_t n);   // crt0.s
