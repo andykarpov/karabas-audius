@@ -157,7 +157,7 @@ Watch the app size (1,893,424 B of 0x1F0000).
   res/font14.bin, 9 rows), a dot for the cursor row, corners of 4, icons as FT812 edge strips, no
   "karabas" in the header; covers only for the track played (no row covers: the list never waits).
 
-- **Ф8 seek** (branch f8-seek): Left / Right = 10 s, Shift = a minute, Home = the start, Ctrl + Left /
+- **Ф8 seek, 1.2.0** (branch f8-seek; ESP PR Korochinskiy #8): Left / Right = 10 s, Shift = a minute, Home = the start, Ctrl + Left /
   Right = the track before / after (the arrows were the tracks before). The time of a key press
   shows at once; the keys gather for 20 frames, then one AUDIO_FLUSH (each one is a new HTTPS
   request). The byte = LENGTH * t / duration (MP3 320k CBR; `src/seek.c`, host test), PLAYED counts

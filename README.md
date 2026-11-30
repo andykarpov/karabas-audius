@@ -24,6 +24,9 @@ Not affiliated with or endorsed by Audius. Licence: MIT.
   explains how to flash it). Older builds have two problems:
   - some Audius hosts do not open: Google Trust Services certificates;
   - nothing loads while a track plays.
+
+  Seek (Left / Right) needs the build with `AUDIO_URL_FILE` (the third build of 2026-11-30 or newer);
+  with an older one the tracks play as before and the seek buttons are grey.
 - **Wi-Fi:** the app joins the network of `/zifi/gopher.ini` on SD card #1 or #2: section `[zifi32]`,
   keys `ssid=` and `password=`. The Gopher browser of karabas-go writes this file (F9 there). Without
   it, the app reads `/zifi/ZIFI.INI` of the ESP8266 ZiFi.
