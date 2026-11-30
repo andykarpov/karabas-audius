@@ -166,6 +166,13 @@ Watch the app size (1,893,424 B of 0x1F0000).
   radio path as in 1.1, the seek buttons grey. Playing screen: |<  <<  (play)  >>  >|, "10 с" under
   the seek buttons, two hint lines. unreal-ng faults in the second hint line (the driver resets the
   coprocessor, the rest of the frame is dropped); check the real FT812 with D (dl).
+  - Board 2026-11-30 (Mini G, ESP karabas/test-range 04f8b6d = http-range 8e257b4 + #6 + #7): the
+    real FT812 draws both hint lines (dl 5596 of 8192, faults 0); +1 min, -10 s, four keys gathered
+    into one seek, the end of a track -> the next one, a seek to 1 s before the end -> the next one,
+    Ctrl + Left. A seek takes 2..6 s to the sound (a new HTTPS request + 64 KB).
+  - Found on the board: `esp_http_client_get_url` drops the query: the seek went to the CDN link
+    without its signature, 401 three times, #C2. Fixed in the ESP (the Location of the last redirect
+    is kept; 401 as 403), the host test now drops the query as the IDF does.
 
 ## Open
 
