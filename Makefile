@@ -65,11 +65,12 @@ $(B)/audius.spg: VERSION $(B)/pages.stamp tools/mkspg.py $(JSONSTAMP) $(B)/res.s
 	     p=$${f##*/page}; echo --block 0x$${p%.bin}:$$f; done)
 
 # the resources in their pages (src/main.c PG_*): the fonts (res/*.bin, `make fonts`)
-$(B)/res.stamp: res/font16.bin res/font20.bin res/font28.bin tools/mkpages.py | $(B)
+$(B)/res.stamp: res/font14.bin res/font16.bin res/font20.bin res/font28.bin tools/mkpages.py | $(B)
 	rm -rf $(B)/res
 	$(PY) tools/mkpages.py $(B)/res 80 res/font16.bin
 	$(PY) tools/mkpages.py $(B)/res 84 res/font20.bin
 	$(PY) tools/mkpages.py $(B)/res 89 res/font28.bin
+	$(PY) tools/mkpages.py $(B)/res A1 res/font14.bin
 	$(if $(COVERS),$(PY) tools/mkpages.py $(B)/res 70 $(word 1,$(COVERS)))
 	$(if $(COVERS),$(PY) tools/mkpages.py $(B)/res 72 $(word 2,$(COVERS)))
 	touch $@
@@ -79,6 +80,7 @@ DEJAVU ?= /usr/share/fonts/truetype/dejavu/DejaVuSans.ttf
 NOTOB  ?= /usr/share/fonts/truetype/noto/NotoSans-Bold.ttf
 DEJAVUB ?= /usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf
 fonts:
+	$(PY) tools/mkfont.py res/font14.bin 14 $(NOTO) $(DEJAVU)
 	$(PY) tools/mkfont.py res/font16.bin 16 $(NOTO) $(DEJAVU)
 	$(PY) tools/mkfont.py res/font20.bin 20 $(NOTO) $(DEJAVU)
 	$(PY) tools/mkfont.py res/font28.bin 28 $(NOTOB) $(DEJAVUB)

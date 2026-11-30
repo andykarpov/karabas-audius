@@ -57,6 +57,8 @@ enum { FT_640X480_60, FT_800X600_60 };
 #define DL_CLEAR(c,s,t)           (0x26000000UL | ((c) << 2) | ((s) << 1) | (t))
 #define DL_VERTEX_FORMAT(f)       (0x27000000UL | (f))
 #define DL_VERTEX2F(x,y)          (0x40000000UL | ((uint32_t)((x) & 0x7FFF) << 15) | ((y) & 0x7FFF))
+#define DL_SCISSOR_XY(x,y)        (0x1B000000UL | ((uint32_t)((x) & 0x7FF) << 11) | ((y) & 0x7FF))
+#define DL_SCISSOR_SIZE(w,h)      (0x1C000000UL | ((uint32_t)((w) & 0xFFF) << 12) | ((h) & 0xFFF))
 #define DL_MACRO(m)               (0x25000000UL | (m))
 #define DL_BITMAP_HANDLE(h)       (0x05000000UL | (h))
 #define DL_BITMAP_TRANSFORM_A(a)  (0x15000000UL | ((uint32_t)(a) & 0x1FFFF))

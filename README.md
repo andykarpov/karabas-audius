@@ -63,6 +63,8 @@ Commands also work in the Russian layout (the same keys).
   and no API key are needed. The ESP fetches each response, and the Z80 parses the JSON in pieces as
   they come.
 - **Covers.**
+  - Only the track you play (Enter, or the next one of its list) gets its cover: on the playing
+    screen and in the side panel. The list has none, so browsing never waits for the network.
   - The JPEGs come from the node of the track or from its mirrors, whichever answers.
   - The app remembers which hosts work.
   - Covers are kept in RAM for the session only, and are gone when the app ends.

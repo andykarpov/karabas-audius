@@ -1,6 +1,6 @@
 # Fonts of karabas-audius
 
-res/font16.bin, res/font20.bin, res/font28.bin are bitmaps (FT812 L4) drawn by tools/mkfont.py ("make fonts") from:
+res/font14.bin, res/font16.bin, res/font20.bin, res/font28.bin are bitmaps (FT812 L4) drawn by tools/mkfont.py ("make fonts") from:
 
 - Noto Sans Regular and Bold, Copyright 2010, 2012-2020 Google Inc., 2015-2020 Google LLC; SIL Open Font License 1.1 (below). These bitmaps are a Modified Version of the Font Software under the same licence; they do not use the Reserved Font Names.
 - DejaVu Sans and DejaVu Sans Bold for the glyphs Noto Sans lacks (♪): Bitstream Vera Fonts Copyright (c) 2003 Bitstream, Inc. with the DejaVu changes in the public domain; Bitstream Vera licence below.

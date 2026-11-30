@@ -3,7 +3,7 @@
 // by cp_from_utf8.
 //   Browse: the header with the tabs, the view: a title row (the period of the trending, the search
 //   field, the genre, the artist) and 7 rows (cover, title, artist, time), or the genres to pick;
-//   the panel of the row at the cursor (cover 150x150), the player bar.
+//   the panel of the row at the cursor (its cover once the track was played), the player bar.
 //   Playing: the 480x480 cover at half size, title, artist, progress, the controls, what is next.
 // The views are the lists of net.h (L_TREND, L_SEARCH, L_GENRE, L_ARTIST: 128 tracks each, kept
 // while another is shown) and the genre picker. The player keeps the record of its track (prec), so
@@ -25,23 +25,23 @@
 #include "cp.h"
 #include "ui.h"
 
-// RAM_G: the covers of the screen shown share 0..#8FFFF: the browse screen has the 150x150 covers
-// of its rows (track i in slot i & 7: the 8 rows are 8 slots), the playing screen the 480x480 one
-// (Tab decodes them again from the JPEG cache of net.c)
-#define THUMB_ADDR(s) ((uint32_t)(s) * 0xB000UL)   // 150x150 RGB565 (45000 bytes) x 8
+// RAM_G: one cover, the 480x480 of the track played (Enter, or the next one of its list): the
+// playing screen at half size, the panel at 150. The rows have none and nothing is fetched while
+// the list is browsed: a cover took seconds and the keys waited.
 #define BIG_ADDR   0x00000UL      // 480x480 RGB565 (460800 bytes)
 #define FONT_ADDR  0x90000UL      // the fonts (res/font*.bin, about 300 KB)
-#define THUMB      36             // the cover of a row
+#define FONT14_ADDR 0x70800UL     // res/font14.bin (40 KB) after the cover
 #define PG_FONT16  0x80           // their SPG pages (Makefile)
 #define PG_FONT20  0x84
 #define PG_FONT28  0x89
+#define PG_FONT14  0xA1
 
 #define W 640
 #define H 480
-#define ROWS   7                  // the rows of a list under its title row
+#define ROWS   9                  // the rows of a list under its title row
 #define TITLE_Y 52
-#define ROW_Y  90
-#define ROW_H  46
+#define ROW_Y  88
+#define ROW_H  38
 #define LIST_W 404
 #define PANEL_X 414
 #define BAR_Y  432
@@ -81,8 +81,6 @@ static char query[33];                // the search, in the code page
 static uint8_t qlen, sfocus = 1;      // sfocus: the keys go to the search field
 static char artist[48], artist_id[16];   // the artist of L_ARTIST
 static uint8_t more_now;              // the next page is being fetched (the bar says so)
-static uint16_t thumb_of[8];          // the record whose cover is in slot s (record & 7), 0xFFFF none
-static uint8_t thumb_ok[8];
 static uint16_t big_of = 0xFFFF;      // the record whose 480x480 cover is in RAM_G
 static uint16_t prec = 0xFFFF;        // the record of the track of the player, 0xFFFF none
 #define SOLO_REC LIST_REC(LISTS, 0)   // the record of a playing track whose list was fetched again
@@ -131,18 +129,28 @@ static void text(uint8_t f, int16_t x, int16_t y, uint16_t opt, uint32_t rgb, co
 #endif
 }
 
-// a filled triangle pointing right (dir 1) or left (dir 0), w wide, h high, its box at x, y
+// a filled triangle pointing right (dir 1) or left (dir 0), w wide, h high, its box at x, y: an edge
+// strip filled towards its base, cut to the box by the scissor (antialiased edges)
 static void tri(int16_t x, int16_t y, uint8_t w, uint8_t h, uint8_t dir)
 {
-  uint8_t i;
-  ft_c(DL_LINE_WIDTH(8));
-  ft_c(DL_BEGIN(FT_RECTS));
-  for (i = 0; i < h; i += 2) {
-    uint8_t d = i < h / 2 ? i : h - 1 - i;
-    uint8_t len = (uint8_t)((uint16_t)d * 2 * w / h);
-    if (dir) { ft_c(DL_VERTEX2F(x, y + i)); ft_c(DL_VERTEX2F(x + len, y + i + 1)); }
-    else { ft_c(DL_VERTEX2F(x + w - len, y + i)); ft_c(DL_VERTEX2F(x + w, y + i + 1)); }
-  }
+  ft_c(DL_SCISSOR_XY(x, y));
+  ft_c(DL_SCISSOR_SIZE(w, h));
+  ft_c(DL_BEGIN(dir ? FT_EDGE_STRIP_L : FT_EDGE_STRIP_R));
+  ft_c(DL_VERTEX2F(dir ? x : x + w, y));
+  ft_c(DL_VERTEX2F(dir ? x + w : x, y + h / 2));
+  ft_c(DL_VERTEX2F(dir ? x : x + w, y + h));
+  ft_c(DL_END());
+  ft_c(DL_SCISSOR_XY(0, 0));
+  ft_c(DL_SCISSOR_SIZE(2048, 2048));
+}
+
+// the mark of the row at the cursor: a dot
+static void dot(int16_t x, int16_t y, uint8_t r, uint32_t rgb)
+{
+  color(rgb);
+  ft_c(DL_POINT_SIZE(r * 16));
+  ft_c(DL_BEGIN(FT_POINTS));
+  ft_c(DL_VERTEX2F(x, y));
   ft_c(DL_END());
 }
 
@@ -207,7 +215,7 @@ static void cover(int16_t x, int16_t y, uint16_t size, uint8_t ok, uint32_t addr
        OPT_CENTERX, C_DIM, "♪");
 }
 
-static uint8_t thumb_here(uint16_t r) { return thumb_of[r & 7] == r && thumb_ok[r & 7]; }
+static uint8_t big_here(uint16_t r) { return big_ok && big_of == r; }
 
 // ---- parts
 
@@ -280,14 +288,14 @@ static void header(void)
 {
   static const char *const tabs[3] = { "Тренды", "Поиск", "Жанры" };
   uint8_t i;
-  int16_t x = 236, w;
-  text(FONT_XS, 18, 15, 0, C_DIM, "karabas");
-  text(FONT_L, 18 + font_width(FONT_XS, "karabas") + 4, 1, 0, C_TEXT, "audius");
+  int16_t x = 120, w;
+  text(FONT_S, 18, 7, 0, C_TEXT, "audius");          // twice, a pixel apart: bold
+  text(FONT_S, 19, 7, 0, C_TEXT, "audius");
   for (i = 0; i < 3; i++) {
-    w = font_width(FONT_S, tabs[i]);
-    text(FONT_S, x, 9, 0, i == tab ? C_TEXT : C_DIM, tabs[i]);
-    if (i == tab) rect(x, 36, x + w, 39, 1, C_ACCENT);
-    x += w + 22;
+    w = font_width(FONT_XS, tabs[i]);
+    text(FONT_XS, x, 12, 0, i == tab ? C_TEXT : C_DIM, tabs[i]);
+    if (i == tab) rect(x, 36, x + w, 38, 1, C_ACCENT);
+    x += w + 20;
   }
   // the network: a dot and the name of the Wi-Fi
   color(state == ST_NOWIFI || state == ST_NOESP || state == ST_NOJOIN ? C_BAD : C_OK);
@@ -330,20 +338,20 @@ static void title_row(void)
     keys = "T — период";
     break;
   case L_SEARCH:
-    rect(8, y - 2, LIST_W - 6, y + 32, 8, sfocus ? C_SEL : C_PANEL);
-    if (sfocus) rect(8, y + 30, LIST_W - 6, y + 32, 1, C_ACCENT);
+    rect(8, y, LIST_W - 6, y + 28, 4, sfocus ? C_SEL : C_PANEL);
+    if (sfocus) rect(8, y + 26, LIST_W - 6, y + 28, 1, C_ACCENT);
     if (qlen) {
-      font_fit(FONT_S, query, LIST_W - 80, line, sizeof line);
-      text(FONT_S, 20, y + 4, 0, C_TEXT, line);
+      font_fit(FONT_XS, query, LIST_W - 80, line, sizeof line);
+      text(FONT_XS, 20, y + 4, 0, C_TEXT, line);
       if (sfocus && (frames() & 32)) {
-        int16_t x = 21 + font_width(FONT_S, line);
-        rect(x, y + 6, x + 2, y + 26, 0, C_ACCENT);
+        int16_t x = 21 + font_width(FONT_XS, line);
+        rect(x, y + 6, x + 2, y + 22, 0, C_ACCENT);
       }
     } else {
-      text(FONT_S, 20, y + 4, 0, C_DIM, sfocus ? "Название или исполнитель" : "Поиск: F2");
-      if (sfocus && (frames() & 32)) rect(19, y + 6, 21, y + 26, 0, C_ACCENT);
+      text(FONT_XS, 20, y + 4, 0, C_DIM, sfocus ? "Название или исполнитель" : "Поиск: F2");
+      if (sfocus && (frames() & 32)) rect(19, y + 6, 21, y + 22, 0, C_ACCENT);
     }
-    if (sfocus) text(FONT_XS, LIST_W - 18, y + 8, OPT_RIGHTX, C_DIM, kbd.rus ? "РУС" : "LAT");
+    if (sfocus) text(FONT_T, LIST_W - 18, y + 6, OPT_RIGHTX, C_DIM, kbd.rus ? "РУС" : "LAT");
     return;
   case L_GENRE:
     p = fmt_str(line, genres[genre_i]);
@@ -392,21 +400,19 @@ static void list(void)
     r = REC(i);
     y = ROW_Y + n * ROW_H;
     if (i == cursor && sel) {
-      rect(8, y, LIST_W - 6, y + ROW_H - 4, 8, C_SEL);
-      rect(8, y + 8, 11, y + ROW_H - 12, 1, C_ACCENT);
+      rect(8, y, LIST_W - 6, y + ROW_H - 3, 4, C_SEL);
+      dot(20, y + (ROW_H - 3) / 2, 3, C_ACCENT);
     }
     t = track_at(r);
     fmt_mss(line, t->duration);
-    tw = font_width(FONT_XS, line);
-    text(FONT_XS, LIST_W - 16, y + 5, OPT_RIGHTX, C_DIM, line);
+    tw = font_width(FONT_T, line);
+    text(FONT_T, LIST_W - 16, y + 3, OPT_RIGHTX, C_DIM, line);
     fmt_u32(line, i + 1);
-    text(FONT_XS, 38, y + 5, OPT_RIGHTX, r == prec ? C_ACCENT : C_DIM, line);
-    if (thumb_here(r)) bitmap(THUMB_ADDR(r & 7), 150, 46, y + 3, THUMB);
-    else rect(46, y + 3, 46 + THUMB, y + 3 + THUMB, 4, C_TRACK);
+    text(FONT_T, 54, y + 3, OPT_RIGHTX, r == prec ? C_ACCENT : C_DIM, line);
     track_strings(r);
-    text(FONT_S, 92, y + 1, 0, r == prec ? C_ACCENT : C_TEXT,
-         font_fit(FONT_S, t1, LIST_W - 16 - 10 - tw - 92, line, sizeof line));
-    text(FONT_XS, 92, y + 23, 0, C_DIM, font_fit(FONT_XS, t2, LIST_W - 92 - 24, line, sizeof line));
+    text(FONT_XS, 64, y + 1, 0, r == prec ? C_ACCENT : C_TEXT,
+         font_fit(FONT_XS, t1, LIST_W - 16 - 10 - tw - 64, line, sizeof line));
+    text(FONT_T, 64, y + 19, 0, C_DIM, font_fit(FONT_T, t2, LIST_W - 64 - 24, line, sizeof line));
   }
   if (more_now) text(FONT_XS, LIST_W / 2, BAR_Y - 22, OPT_CENTERX, C_DIM, "Загружаю ещё…");
   scroll_mark(top, track_count);
@@ -420,10 +426,10 @@ static void genre_list(void)
     g = gtop + n;
     y = ROW_Y + n * ROW_H;
     if (g == gcur) {
-      rect(8, y, LIST_W - 6, y + ROW_H - 4, 8, C_SEL);
-      rect(8, y + 8, 11, y + ROW_H - 12, 1, C_ACCENT);
+      rect(8, y, LIST_W - 6, y + ROW_H - 3, 4, C_SEL);
+      dot(20, y + (ROW_H - 3) / 2, 3, C_ACCENT);
     }
-    text(FONT_S, 24, y + 10, 0, g == genre_i && loaded_of[L_GENRE] ? C_ACCENT : C_TEXT, genres[g]);
+    text(FONT_XS, 32, y + 6, 0, g == genre_i && loaded_of[L_GENRE] ? C_ACCENT : C_TEXT, genres[g]);
   }
   scroll_mark(gtop, GENRES);
 }
@@ -445,7 +451,7 @@ static void panel(void)
   }
   if (!track_count) return;
   r = REC(cursor);
-  cover(PANEL_X + (W - 10 - PANEL_X - 150) / 2, TITLE_Y + 10, 150, thumb_here(r), THUMB_ADDR(r & 7), 150);
+  cover(PANEL_X + (W - 10 - PANEL_X - 150) / 2, TITLE_Y + 10, 150, big_here(r), BIG_ADDR, 480);
   track_strings(r);
   y = TITLE_Y + 170;
   font_wrap2(FONT_S, t1, W - 20 - x, line, t3, sizeof t3);
@@ -458,7 +464,7 @@ static void panel(void)
   p = fmt_str(p, "  ·  ");
   p = fmt_u32(p, t->plays);
   fmt_str(p, " прослуш.");
-  text(FONT_XS, x, y + 24, 0, C_DIM, line);
+  text(FONT_XS, x, y + 24, 0, C_DIM, font_fit(FONT_XS, line, W - 20 - x, t3, sizeof t3));
   if (t->genre[0]) {
     cp_from_utf8(t3, t->genre, 30);
     text(FONT_XS, x, y + 46, 0, C_DIM, t3);
@@ -563,7 +569,7 @@ static void playing_screen(void)
   begin();
   header();
   if (r == 0xFFFF) { player_bar(); end(); return; }
-  cover(32, 66, 240, big_ok && big_of == r, BIG_ADDR, 480);
+  cover(32, 66, 240, big_here(r), BIG_ADDR, 480);
   track_strings(r);
   font_wrap2(FONT_L, t1, W - 24 - x, line, t3, sizeof t3);
   y = 66;
@@ -664,7 +670,6 @@ static void connect(void)
 
 static void forget_covers(void)
 {
-  memset(thumb_of, 0xFF, sizeof thumb_of);
   big_of = 0xFFFF;
 }
 
@@ -698,8 +703,7 @@ static void list_url(uint8_t l)
 // keeps its record in SOLO_REC (it plays to its end, no next one)
 static void list_gone(uint8_t l)
 {
-  uint8_t s, k;
-  for (s = 0; s < 8; s++) if (thumb_of[s] / TRACKS_MAX == l) thumb_of[s] = 0xFFFF;
+  uint8_t k;
   if (big_of / TRACKS_MAX == l) big_of = 0xFFFF;
   if (prec == 0xFFFF || prec / TRACKS_MAX != l) return;
   for (k = 0; k < 4; k++) {                 // 512 bytes through t1, 128 at a time
@@ -773,44 +777,19 @@ static void try_source(void)
   pstate = P_FAIL;
 }
 
-// one cover job, when the keys leave time for it: the screen shown wants its covers in RAM_G;
-// those in the JPEG cache come at once, the cursor's from the network after 20 quiet frames, the
-// other rows' after 40 (a fetch takes seconds and the keys wait for it)
+// the cover of the track played (Enter, the next track): its 480x480 from the JPEG cache or the
+// network, once, a few frames after the screen changed (it is drawn first)
 static uint8_t cover_job(void)
 {
-  uint16_t i, n, r;
-  uint8_t pass, st, s;
-  if (state != ST_OK) return 0;
-  if (screen == SCR_PLAYING) {
-    r = shown_rec();
-    if (r == 0xFFFF || big_of == r || idle < 4) return 0;
-    st = net_cover_state(r, 1);
+  uint8_t st;
+  if (state != ST_OK || prec == 0xFFFF || big_of == prec || idle < 4) return 0;
+  st = net_cover_state(prec, 1);
 #ifdef TEST_JSON
-    if (no_cover) st = COV_NONE;
+  if (no_cover) st = COV_NONE;
 #endif
-    big_ok = st != COV_NONE && (dbg_cover = net_cover(r, BIG_ADDR, 1)) == 0;
-    big_of = r;
-    memset(thumb_of, 0xFF, sizeof thumb_of);           // the area is the big cover's now
-    return 1;
-  }
-  if (!is_list() || !track_count) return 0;
-  for (pass = 0; pass < 2; pass++)
-    for (n = 0; n <= ROWS; n++) {
-      i = n ? top + n - 1 : cursor;                     // the cursor first
-      if (i >= track_count) continue;
-      r = REC(i);
-      if (thumb_of[s = r & 7] == r) continue;
-      st = net_cover_state(r, 0);
-#ifdef TEST_JSON
-      if (no_cover) st = COV_NONE;
-#endif
-      if (st == COV_NET && (!pass || idle < (n ? 40 : 20))) continue;
-      thumb_ok[s] = st != COV_NONE && (dbg_cover = net_cover(r, THUMB_ADDR(s), 0)) == 0;
-      thumb_of[s] = r;
-      big_of = 0xFFFF;
-      return 1;
-    }
-  return 0;
+  big_ok = st != COV_NONE && (dbg_cover = net_cover(prec, BIG_ADDR, 1)) == 0;
+  big_of = prec;
+  return 1;
 }
 
 // the stream first (the sound starts sooner); the big cover comes from cover_job
@@ -1010,6 +989,7 @@ void ui_main(void) BANKED
   font_load(FONT_XS, PG_FONT16, FONT_ADDR);
   font_load(FONT_S, PG_FONT20, FONT_ADDR + 0x10000UL);
   font_load(FONT_L, PG_FONT28, FONT_ADDR + 0x24000UL);
+  font_load(FONT_T, PG_FONT14, FONT14_ADDR);
   TS_VCONFIG = VID_FT;
   __asm__("ei");
   state = ST_LOADING;

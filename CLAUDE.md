@@ -17,7 +17,7 @@ the Korochinskiy firmware shipped in karabas-go `firmware/esp32-s3`). The plan, 
 - Memory map (`src/bank.h`, `src/crt0.s`, from karabas-gopher): window 0 = page #20: common code
   #0100-#1FFF + data and stack #2000-#3FFF; windows 1 + 2 = code bank n (pages #30 + 2n, #31 + 2n,
   `BANKED` calls); window 3 = buffers (`PAGE3`, the pages in `src/ts.h`: JSON, tracks, hosts, the
-  JPEG cache #A0-#DF). `tools/ihxsplit.py` checks the limits; the common code is small: no printf
+  JPEG cache #A0-#DF; the fonts in their pages until they are copied into RAM_G at the start, font14 in #A1-#A3). `tools/ihxsplit.py` checks the limits; the common code is small: no printf
   (`src/fmt.c`). Data + stack share 8 KB (data 6.1 KB in Ф5, `l__DATA` of the map): big buffers go
   in pages.
 - `src/ft.c`: own FT812 driver (SPI #77 = 7 / 3, #57; `spi_out` / `spi_in` OTIR / INIR in crt0.s),
@@ -38,6 +38,8 @@ the Korochinskiy firmware shipped in karabas-go `firmware/esp32-s3`). The plan, 
   `res/font*.bin` (`make fonts`), code page `tools/codepage.py`. Multi-word coprocessor commands
   start with `ft_cmd` (never sent in parts). unreal-ng faults on custom-font CMD_TEXT; the real
   FT812 does not. A constant string of bank 1 must be copied to RAM before a bank 2 call.
+- Covers: only the 480x480 of the track played (`cover_job`), on the playing screen and in the panel;
+  the list rows have none (a fetch blocked the keys for seconds). The thumbnail cache of net.c is unused.
 - Long waits call `ft_busy()` (the spinner, REG_MACRO_0/1).
 - Board checks: `AUDIUS.SPG` on SD2 by `kg_board.py sd --sd2`, run from WC (hwq ticket).
 

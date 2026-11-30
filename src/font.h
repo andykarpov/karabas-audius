@@ -8,7 +8,8 @@
 #define FONT_XS  0                   // 16 px (res/font16.bin)
 #define FONT_S   1                   // 20 px
 #define FONT_L   2                   // 28 px bold
-#define FONT_COUNT 3
+#define FONT_T   3                   // 14 px (res/font14.bin)
+#define FONT_COUNT 4
 
 uint8_t font_load(uint8_t f, uint8_t page, uint32_t ram_g);   // 1 ok; ram_g: 4-byte aligned
 void font_dl(void);                  // CMD_SETFONT2 of every loaded font into the current list
