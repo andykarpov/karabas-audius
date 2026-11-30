@@ -968,7 +968,7 @@ static void key(uint16_t k)
 void ui_main(void) BANKED
 {
   uint16_t k;
-  uint32_t seen;
+  uint32_t seen, polled = 0;
   TS_BORDER = 0;
   kbd_init();
   forget_covers();
@@ -1003,7 +1003,7 @@ void ui_main(void) BANKED
       fetch_list(list_cur, 1);
     if (idle < 0xFFFF) idle++;
     cover_job();
-    if (!(frames() & 15)) poll_player();
+    if (frames() - polled >= 16) { polled = frames(); poll_player(); }   // also after a slow job
     if (vol_shown) vol_shown--;
     if (ft_idle()) {
       dbg_dl = ft_rd16(FT_REG_CMD_DL);
