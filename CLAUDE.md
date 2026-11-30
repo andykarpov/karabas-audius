@@ -30,8 +30,10 @@ the Korochinskiy firmware shipped in karabas-go `firmware/esp32-s3`). The plan, 
   unreal-ng); `src/net.c`: fetch + parse, covers. `src/config.c` + `src/sd.c` + `src/fatfs` (bank 3):
   the Wi-Fi of `/zifi/gopher.ini` (the ESP has no autoconnect; F12 may restart it).
 - API base `discoveryprovider.audius.co`: api.audius.co (GTS chain) does not open on the ZiFi32.
-- FT812 640x480 at 48 / 2 MHz (the firmware boot menu mode); 800x600 at 40 / 1 drops lines of text,
-  80 / 2 is out of spec.
+- FT812 640x480 at 56 / 2 MHz, 888 x 525 (31.5 kHz, 60 Hz): the 24 MHz modes (48 / 2, the old
+  firmware boot menu) give no picture through the HDMI of TS-Conf; 28 and 32 MHz work. `ft_init`
+  starts the clock with pauses and checks REG_CLOCK against the TS-Conf frames (as the firmware).
+  800x600 at 40 / 1 drops lines of text, 80 / 2 is out of spec.
 - UI: `src/ui.c` (bank 1, UTF-8 strings converted by `tools/cpsrc.py`), fonts `src/font.c` +
   `res/font*.bin` (`make fonts`), code page `tools/codepage.py`. Multi-word coprocessor commands
   start with `ft_cmd` (never sent in parts). unreal-ng faults on custom-font CMD_TEXT; the real

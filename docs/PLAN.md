@@ -72,8 +72,9 @@ pre-buffer for 320 kbit/s. Watch the app size (1,893,424 B of 0x1F0000).
     list out; x10 / 2 (80 MHz, ft812sdk mode 4) draws them all.
   - Speed to do (Ф3 / Ф6): pages of 10 tracks (offset), a newer ESP firmware (PS off), key handling
     of the parser in asm.
-- **Ф3 UI** (done, branch f3-ui; the look approved by the user 2026-11-29): 640x480 at 48 / 2 MHz
-  (the boot menu modes of the firmware; 800x600 at 80 MHz is out of the FT812 spec, at 40 / 1 it
+- **Ф3 UI** (done, branch f3-ui; the look approved by the user 2026-11-29): 640x480 at 56 / 2 MHz
+  (28 MHz, 888 x 525 since 2026-11-30: no picture at 24 MHz on a monitor through the
+  HDMI of TS-Conf; the boot menu modes of the firmware; 800x600 at 80 MHz is out of the FT812 spec, at 40 / 1 it
   drops lines of text). Fonts: Noto Sans 16 / 20 / 28 bold (+ DejaVu for missing glyphs) as L4
   bitmaps (`tools/mkfont.py`, `res/FONTS.md` licences) in a code page of CP1125 letters +
   typography (`tools/codepage.py`); two FT812 handles per size, both CMD_SETFONT2 with first
@@ -144,6 +145,9 @@ pre-buffer for 320 kbit/s. Watch the app size (1,893,424 B of 0x1F0000).
     says so with the network name and R (it said "no Wi-Fi settings" before).
   - Board 2026-11-30 (1.0.0, cold start after a core load): join, list, playback, search during
     playback with covers.
+- **1.0.1** (2026-11-30): FT812 640x480 at 28 MHz (888 x 525): a monitor showed nothing at 24 MHz
+  through the HDMI of TS-Conf (checked on Mini G: 24 no, 28 / 32 yes); the FT812 clock started
+  with pauses and checked against the TS-Conf frames, as the firmware.
 
 ## Open
 
