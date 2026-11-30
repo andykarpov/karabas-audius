@@ -11,8 +11,11 @@
 // Keys: F1 / F2 / F3 the tabs, Up / Down / PgUp / PgDn (the next 20 tracks come at the end of a
 // list), Enter = play, Tab = the other screen, Space = pause, S = stop, R = load again, T = the
 // period, A = the tracks of the artist, Esc = back; in the search field the letters type (Ins =
-// Russian / Latin). make emujson (TEST_JSON): 1 loading, 2 no Wi-Fi settings, 3 network error,
-// 4 no cover, 0 back, P = a fake playing state.
+// Russian / Latin). The player: Left / Right = 10 s back / on, Shift + Left / Right = a minute,
+// Home = the start, Ctrl + Left / Right = the track before / after (a seek needs the ESP firmware
+// with AUDIO_URL_FILE; an older one plays by AUDIO_URL, the seek controls are grey).
+// make emujson (TEST_JSON): 1 loading, 2 no Wi-Fi settings, 3 network error, 4 no cover, 0 back,
+// P = a fake playing state.
 #include <string.h>
 #include "ts.h"
 #include "ft.h"
@@ -23,6 +26,7 @@
 #include "config.h"
 #include "font.h"
 #include "cp.h"
+#include "seek.h"
 #include "ui.h"
 
 // RAM_G: one cover, the 480x480 of the track played (Enter, or the next one of its list): the
@@ -89,6 +93,13 @@ static uint8_t big_ok, paused;
 enum { P_IDLE, P_CONNECT, P_PLAY, P_FAIL };
 static uint8_t pstate, psrc, pfail;   // the player: state, the source tried, why it failed
 static uint32_t pt0;                  // frames when the source was started
+static uint8_t pfile;                 // the track plays by AUDIO_URL_FILE (it can seek, it ends)
+static uint8_t no_file_cmd;           // the ESP answered AUDIO_URL_FILE with "no such command"
+static uint16_t pbase;                // seconds of the last seek (PLAYED counts from it)
+static uint16_t seek_to;              // the time the seek keys chose
+static uint8_t seek_wait;             // frames until it is sent (the keys gather meanwhile)
+static uint8_t seeking, seek_tries;   // sent, the sound is not there yet; tries of a refused one
+#define SEEK_DELAY 20
 static uint8_t volume = 0;            // attenuation in 0.5 dB steps (0 = full)
 static uint16_t vol_shown;            // frames to show the volume
 static uint16_t idle;                 // frames since the cursor moved
@@ -171,6 +182,15 @@ static void skip_icon(int16_t x, int16_t y, uint8_t size, uint8_t dir)
   color(C_TEXT);
   tri(dir ? x : x + 4, y, size - 4, size, dir);
   rect(dir ? x + size - 3 : x, y, dir ? x + size : x + 3, y + size, 1, C_TEXT);
+}
+
+// back (dir 0) / on (dir 1) by 10 s: two triangles, centred on cx
+static void seek_icon(int16_t cx, int16_t y, uint8_t h, uint8_t dir, uint32_t rgb)
+{
+  uint8_t w = h * 2 / 3;
+  color(rgb);
+  tri(cx - w, y, w, h, dir);
+  tri(cx, y, w, h, dir);
 }
 
 static void bar(int16_t x0, int16_t y, int16_t x1, uint8_t h, uint32_t done, uint32_t all, uint32_t rgb)
@@ -476,10 +496,28 @@ static void panel(void)
 
 static uint16_t elapsed(void)
 {
+  if (seek_wait) return seek_to;
 #ifdef TEST_JSON
-  if (fake_play) return (uint16_t)(frames() / 60 % 170) + 42;
+  if (fake_play) return seek_step(pbase, (int16_t)((frames() - pt0) / 60), track_at(prec)->duration);
 #endif
-  return au.rate ? (uint16_t)(au.played / au.rate) : 0;
+  return pbase + (au.rate ? (uint16_t)(au.played / au.rate) : 0);
+}
+
+// the track played can seek: the firmware, the server (ranges), the decoder, a length
+static uint8_t can_seek(void)
+{
+#ifdef TEST_JSON
+  if (fake_play) return fake_play == 1;
+#endif
+  return prec != 0xFFFF && pstate == P_PLAY && pfile && (au.flags & ZF_AF_SEEKABLE) && au.length
+         && track_at(prec)->duration;
+}
+
+// the time played, " · перемотка…" while a seek waits for its sound
+static void time_text(char *d)
+{
+  d = fmt_mss(d, elapsed());
+  if (seeking || seek_wait) fmt_str(d, "  ·  перемотка…");
 }
 
 // the state of the player instead of the time, or NULL while it plays
@@ -516,8 +554,8 @@ static void player_bar(void)
     text(FONT_XS, W - 18, BAR_Y + 24, OPT_RIGHTX, pstate == P_FAIL ? C_BAD : C_DIM, pstatus());
     return;
   }
-  p = fmt_mss(line, elapsed());
-  p = fmt_str(p, " / ");
+  time_text(line);
+  p = fmt_str(line + strlen(line), " / ");
   fmt_mss(p, t->duration);
   text(FONT_XS, W - 18, BAR_Y + 24, OPT_RIGHTX, C_DIM, line);
 }
@@ -593,21 +631,26 @@ static void playing_screen(void)
   bar(x, 254, W - 24, 6, me ? elapsed() : 0, t->duration, C_ACCENT);
   if (me && pstatus()) text(FONT_XS, x, 266, 0, pstate == P_FAIL ? C_BAD : C_DIM, pstatus());
   else {
-    fmt_mss(line, me ? elapsed() : 0);
+    if (me) time_text(line); else fmt_mss(line, 0);
     text(FONT_XS, x, 266, 0, C_DIM, line);
   }
   t = track_at(r);
   fmt_mss(line, t->duration);
   text(FONT_XS, W - 24, 266, OPT_RIGHTX, C_DIM, line);
-  // the controls
-  skip_icon(x + 52, 318, 22, 0);
+  // the controls: the track before, 10 s back, play / pause, 10 s on, the track after
+  skip_icon(x + 19, 318, 22, 0);
+  pi = me && can_seek();
+  seek_icon(x + 94, 320, 18, 0, pi ? C_TEXT : C_TRACK);
+  text(FONT_XS, x + 94, 344, OPT_CENTERX, pi ? C_DIM : C_TRACK, "10 с");
   color(C_ACCENT);
   ft_c(DL_POINT_SIZE(30 * 16));
   ft_c(DL_BEGIN(FT_POINTS));
   ft_c(DL_VERTEX2F(x + 158, 329));
   ft_c(DL_END());
   play_icon(x + 146, 317, 24, me && !paused);
-  skip_icon(x + 242, 318, 22, 1);
+  seek_icon(x + 222, 320, 18, 1, pi ? C_TEXT : C_TRACK);
+  text(FONT_XS, x + 222, 344, OPT_CENTERX, pi ? C_DIM : C_TRACK, "10 с");
+  skip_icon(x + 275, 318, 22, 1);
   if (vol_shown) {
     if (volume) {
       p = fmt_str(line, "Громкость –");
@@ -628,7 +671,8 @@ static void playing_screen(void)
     text(FONT_XS, x, 392, 0, C_DIM, line);
   }
   rect(0, BAR_Y, W, H, 0, C_BAR);
-  text(FONT_XS, 18, BAR_Y + 15, 0, C_DIM, "Tab — список   Пробел — пауза   S — стоп   Влево/вправо — трек   +/– звук");
+  text(FONT_XS, 18, BAR_Y + 5, 0, C_DIM, "Влево / вправо — 10 с   Shift — минута   Home — в начало   Пробел — пауза");
+  text(FONT_XS, 18, BAR_Y + 25, 0, C_DIM, "Ctrl + влево / вправо — трек   Tab — список   S — стоп   +/– — звук");
   end();
 }
 
@@ -768,9 +812,15 @@ static void gmove(int16_t d)
 static void try_source(void)
 {
   const char *u;
+  uint8_t r;
   while ((u = net_source(psrc)) != 0) {
     psrc++;
-    if (!zf_audio_url(u)) { pstate = P_CONNECT; pt0 = frames(); return; }
+    // a file with ranges; an older firmware has the radio path only (no seek, no end)
+    r = no_file_cmd ? ZF_ERROR : zf_audio_url_file(u);
+    if (r && !no_file_cmd && zf_last_status() == ZF_ERR_INV_COMMAND) no_file_cmd = 1;
+    pfile = !no_file_cmd;
+    if (r && no_file_cmd) r = zf_audio_url(u);
+    if (!r) { pstate = P_CONNECT; pt0 = frames(); return; }
     net_source_result(psrc - 1, 0);
   }
   zf_audio_stop();
@@ -798,6 +848,9 @@ static void play(uint16_t r)
   prec = r;
   paused = 0;
   memset(&au, 0, sizeof au);
+  pfile = 0;
+  pbase = 0;
+  seek_wait = seeking = seek_tries = 0;
 #ifndef TEST_JSON
   pstate = P_CONNECT;
   wait_draw();                       // "connecting" while the stream URL is fetched
@@ -807,6 +860,8 @@ static void play(uint16_t r)
   else try_source();
 #else
   fake_play = 1;
+  pbase = 42;
+  pt0 = frames();
   pstate = P_PLAY;
 #endif
 }
@@ -819,6 +874,45 @@ static void stop(void)
 #ifdef TEST_JSON
   fake_play = 0;
 #endif
+}
+
+static uint8_t has_next(void)
+{
+  return prec != 0xFFFF && IN_LIST(prec) && prec % TRACKS_MAX + 1 < list_n[prec / TRACKS_MAX];
+}
+
+// the end of a track: the next one of its list, or the stop
+static void track_ended(void)
+{
+  if (has_next()) play(prec + 1); else stop();
+}
+
+// Left / Right (d seconds), Home (to 0): the time gathers while the keys come, sent by do_seek
+static void seek_key(int16_t d, uint8_t to_start)
+{
+  if (!can_seek()) return;
+  if (!seek_wait) seek_to = elapsed();
+  seek_to = to_start ? 0 : seek_step(seek_to, d, track_at(prec)->duration);
+  seek_wait = SEEK_DELAY;
+  seek_tries = 0;
+}
+
+// AUDIO_FLUSH from the byte of seek_to (a constant bit rate); the end = the next track
+static void do_seek(void)
+{
+  uint16_t dur = track_at(prec)->duration;
+#ifdef TEST_JSON
+  if (fake_play) { pbase = seek_to; pt0 = frames(); return; }
+#endif
+  if (prec == 0xFFFF || pstate != P_PLAY) return;
+  if (seek_to >= dur) { track_ended(); return; }
+  if (!zf_audio_seek(seek_offset(au.length, dur, seek_to))) {
+    pbase = seek_to;
+    au.played = 0;                  // PLAYED counts from the seek; until the next poll
+    seeking = 1;
+  } else if (++seek_tries < 5) {
+    seek_wait = SEEK_DELAY;         // refused (the decoder not open yet): again
+  }
 }
 
 // the player, about 4 times a second: a source that gives no sound in 20 s (or an error) -> the
@@ -839,11 +933,15 @@ static void poll_player(void)
     }
     return;
   }
-  t = track_at(prec);
-  if (t->duration && (uint32_t)(au.rate ? au.played / au.rate : 0) >= t->duration) {
-    if (IN_LIST(prec) && prec % TRACKS_MAX + 1 < list_n[prec / TRACKS_MAX]) play(prec + 1);
-    else stop();
+  if (seeking && (au.state >= 3 || (au.state == 2 && !(au.flags & ZF_AF_CONNECTING) && au.played))) seeking = 0;
+  if (pfile) {
+    // a file: the ESP tells the end
+    if (au.state == 4) track_ended();
+    else if (au.state == 5) { pfail = au.error ? au.error : 0xC2; pstate = P_FAIL; seeking = 0; seek_wait = 0; }
+    return;
   }
+  t = track_at(prec);
+  if (t->duration && (uint32_t)(au.rate ? au.played / au.rate : 0) >= t->duration) track_ended();
 }
 
 // a command letter of the Latin or the Russian layout (the same key), lower case; 0 none
@@ -906,10 +1004,15 @@ static void key(uint16_t k)
   case K_DOWN: if (is_list()) move(1); else gmove(1); return;
   case K_PGUP: if (is_list()) move(-ROWS); else gmove(-ROWS); return;
   case K_PGDN: if (is_list()) move(ROWS); else gmove(ROWS); return;
-  case K_LEFT: if (prec != 0xFFFF && IN_LIST(prec) && prec % TRACKS_MAX) play(prec - 1); return;
-  case K_RIGHT:
-    if (prec != 0xFFFF && IN_LIST(prec) && prec % TRACKS_MAX + 1 < list_n[prec / TRACKS_MAX]) play(prec + 1);
+  case K_LEFT:
+    if (k & KM_CTRL) { if (prec != 0xFFFF && IN_LIST(prec) && prec % TRACKS_MAX) play(prec - 1); }
+    else seek_key(k & KM_SHIFT ? -60 : -10, 0);
     return;
+  case K_RIGHT:
+    if (k & KM_CTRL) { if (has_next()) play(prec + 1); }
+    else seek_key(k & KM_SHIFT ? 60 : 10, 0);
+    return;
+  case K_HOME: seek_key(0, 1); return;
   case K_ESC:
     if (screen == SCR_PLAYING) screen = SCR_BROWSE;
     else if (view == L_ARTIST) show(back_view);
@@ -971,6 +1074,7 @@ static void key(uint16_t k)
   case '4': no_cover ^= 1; forget_covers(); break;
   case '0': state = ST_OK; break;
   case 'p': if (is_list() && track_count) play(REC(cursor)); break;
+  case 'n': fake_play = fake_play == 1 ? 2 : 1; break;   // seek: on / off (an older ESP)
 #endif
   }
 }
@@ -1008,6 +1112,7 @@ void ui_main(void) BANKED
   seen = frames();
   for (;;) {
     while ((k = kbd_get()) != K_NONE) key(k);
+    if (seek_wait && !--seek_wait) do_seek();
     // the next page when the cursor is on the last track
     if (state == ST_OK && is_list() && track_count && cursor + 1 == track_count && more_of[list_cur]
         && screen == SCR_BROWSE)

@@ -26,17 +26,26 @@ uint8_t zf_http_get(const char *url, uint8_t *handle, uint32_t *size) BANKED;
 uint8_t zf_read_obj(uint8_t handle, uint32_t off, uint8_t *dst, uint16_t n) BANKED;
 void zf_delete_obj(uint8_t handle) BANKED;
 
-// the audio player of the ESP (doc/esp32-audio.md of the firmware): its state registers 0x10..0x2C
+// the audio player of the ESP (doc/esp32-audio.md of the firmware): its state registers 0x10..0x38
 typedef struct {
   uint8_t state;           // 0 idle, 1 wait, 2 play, 3 drain, 4 ended, 5 error
-  uint8_t fmt, channels, flags;     // flags: 1 seekable, 2 paused, 4 end, 8 radio, 0x10 connecting
+  uint8_t fmt, channels, flags;     // flags: 1 seekable, 2 paused, 4 end, 8 from a URL, 0x10 connecting, 0x20 file
   uint32_t free, rate, played, total, buffered;
   uint16_t underruns;
   uint8_t error, bits;
   uint32_t bitrate;
+  uint8_t meta_seq;
+  uint32_t length, pos;    // AUDIO_URL_FILE only (an older firmware has other data there)
 } zf_audio_t;
+#define ZF_AF_SEEKABLE 0x01
+#define ZF_AF_CONNECTING 0x10
+#define ZF_ERR_INV_COMMAND 0x80
 
-uint8_t zf_audio_url(const char *url) BANKED;        // AUDIO_URL: the ESP reads and plays the stream
+uint8_t zf_audio_url(const char *url) BANKED;        // AUDIO_URL: the ESP reads and plays the stream (radio)
+// AUDIO_URL_FILE: the ESP plays the file of the URL with HTTP ranges (seek, the end is the end);
+// ZF_ERROR with zf_last_status() == ZF_ERR_INV_COMMAND: an older firmware
+uint8_t zf_audio_url_file(const char *url) BANKED;
+uint8_t zf_audio_seek(uint32_t offset) BANKED;       // AUDIO_FLUSH: on from that byte of the file
 uint8_t zf_audio_state(zf_audio_t *a) BANKED;
 void zf_audio_stop(void) BANKED;
 uint8_t zf_audio_pause(uint8_t on) BANKED;            // 1 pause, 0 on

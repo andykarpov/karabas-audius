@@ -43,7 +43,9 @@ Not affiliated with or endorsed by Audius. Licence: MIT.
 | Enter | play the track (genres: open the genre) |
 | Tab | the list / the playing screen |
 | Space | pause |
-| Left / Right | previous / next track |
+| Left / Right | 10 s back / on (Shift: a minute) |
+| Home | to the start of the track |
+| Ctrl + Left / Right | previous / next track |
 | + / − | volume |
 | S | stop |
 | T | the period of the trending: week, month, all time |

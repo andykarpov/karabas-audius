@@ -38,11 +38,13 @@
 #define CMD_GET_IP       0x19
 #define CMD_HTTP_GET     0x20
 #define CMD_READ_OBJECT  0xE2
+#define CMD_AUDIO_FLUSH  0x93
 #define CMD_AUDIO_PAUSE  0x94
 #define CMD_AUDIO_VOLUME 0x95
 #define CMD_AUDIO_STOP   0x96
 #define CMD_AUDIO_STATE  0x97
 #define CMD_AUDIO_URL    0x98
+#define CMD_AUDIO_URL_FILE 0x9A
 #define R_AUDIO_FORMAT   0x02
 #define R_AUDIO_STATE    0x10
 #define CMD_DELETE_OBJ   0xE3
@@ -247,6 +249,21 @@ uint8_t zf_audio_url(const char *url) BANKED
   if ((s = set_url(url))) return s;
   wr(R_AUDIO_FORMAT, &fmt, 1);
   return run(CMD_AUDIO_URL, 50 * 2);
+}
+
+uint8_t zf_audio_url_file(const char *url) BANKED
+{
+  uint8_t s, fmt = 0;                // the format from the Content-Type
+  if ((s = set_url(url))) return s;
+  wr(R_AUDIO_FORMAT, &fmt, 1);
+  wr32(R_OFFSET, 0);
+  return run(CMD_AUDIO_URL_FILE, 50 * 2);
+}
+
+uint8_t zf_audio_seek(uint32_t offset) BANKED
+{
+  wr32(R_OFFSET, offset);
+  return run(CMD_AUDIO_FLUSH, 50 * 2);
 }
 
 uint8_t zf_audio_state(zf_audio_t *a) BANKED
