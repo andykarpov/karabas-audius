@@ -148,6 +148,9 @@ pre-buffer for 320 kbit/s. Watch the app size (1,893,424 B of 0x1F0000).
 - **1.0.1** (2026-11-30): FT812 640x480 at 28 MHz (888 x 525): a monitor showed nothing at 24 MHz
   through the HDMI of TS-Conf (checked on Mini G: 24 no, 28 / 32 yes); the FT812 clock started
   with pauses and checked against the TS-Conf frames, as the firmware.
+- **1.1.0** (2026-11-30, the look approved by the user): smaller fonts (header 20 / 16, rows 16 / 14:
+  res/font14.bin, 9 rows), a dot for the cursor row, corners of 4, icons as FT812 edge strips, no
+  "karabas" in the header; covers only for the track played (no row covers: the list never waits).
 
 ## Open
 
