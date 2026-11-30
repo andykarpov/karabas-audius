@@ -33,9 +33,14 @@ What v1 uses without a change of the ESP:
 - Not fit for tracks: a finished stream is opened again (reconnect 1..16 s): the host stops it by
   `duration` / PLAYED; no seek (no Range); 48 KB = 1.2 s of 320 kbit/s.
 
-Later, a PR to the ESP firmware (Korochinskiy, in Russian; tslabs): a finite URL mode (the end of
-the body = END, no reconnect), a start offset (Range, after the ID3v2 tag: seek), a bigger
-pre-buffer for 320 kbit/s. Watch the app size (1,893,424 B of 0x1F0000).
+The ESP change for seek (Ф8, 2026-11-30): `AUDIO_URL_FILE` (0x9A) of the branch
+`karabas/http-range` (Korochinskiy firmware, PR in Russian; tslabs later): the radio task reads the
+file with `Range: bytes=<off>-`; 206 = ranges (SEEKABLE), 200 = no seek; the end of the body = END
+-> ENDED (no reconnect); a dropped connection goes on from the next byte; `AUDIO_FLUSH` with
+DATA_OFFSET = a new request from that byte; the URL after the redirects is kept for the seeks of the
+track (403 / 404 / 410 there = the original once more); LENGTH 0x31, POS 0x35, flag FILE 0x20;
+64 KB pre-buffer (not at the end of the file). Host test `test/radio_host` (a model of a server).
+Watch the app size (1,893,424 B of 0x1F0000).
 
 ## Phases
 
@@ -152,6 +157,23 @@ pre-buffer for 320 kbit/s. Watch the app size (1,893,424 B of 0x1F0000).
   res/font14.bin, 9 rows), a dot for the cursor row, corners of 4, icons as FT812 edge strips, no
   "karabas" in the header; covers only for the track played (no row covers: the list never waits).
 
+- **Ф8 seek, 1.2.0** (branch f8-seek; ESP PR Korochinskiy #8): Left / Right = 10 s, Shift = a minute, Home = the start, Ctrl + Left /
+  Right = the track before / after (the arrows were the tracks before). The time of a key press
+  shows at once; the keys gather for 20 frames, then one AUDIO_FLUSH (each one is a new HTTPS
+  request). The byte = LENGTH * t / duration (MP3 320k CBR; `src/seek.c`, host test), PLAYED counts
+  from the seek (elapsed = the seek time + PLAYED / RATE). The end of a track = ENDED of the ESP
+  (not the duration any more); an error while it plays = "нет потока #C2". On an older ESP: the
+  radio path as in 1.1, the seek buttons grey. Playing screen: |<  <<  (play)  >>  >|, "10 с" under
+  the seek buttons, two hint lines. unreal-ng faults in the second hint line (the driver resets the
+  coprocessor, the rest of the frame is dropped); check the real FT812 with D (dl).
+  - Board 2026-11-30 (Mini G, ESP karabas/test-range 04f8b6d = http-range 8e257b4 + #6 + #7): the
+    real FT812 draws both hint lines (dl 5596 of 8192, faults 0); +1 min, -10 s, four keys gathered
+    into one seek, the end of a track -> the next one, a seek to 1 s before the end -> the next one,
+    Ctrl + Left. A seek takes 2..6 s to the sound (a new HTTPS request + 64 KB).
+  - Found on the board: `esp_http_client_get_url` drops the query: the seek went to the CDN link
+    without its signature, 401 three times, #C2. Fixed in the ESP (the Location of the last redirect
+    is kept; 401 as 403), the host test now drops the query as the IDF does.
+
 ## Open
 
 - 320 kbit/s on a weak Wi-Fi (the bench radio dipped to 5..8 KB/s, 40 KB/s needed; HTTP_GET ran at
@@ -159,3 +181,4 @@ pre-buffer for 320 kbit/s. Watch the app size (1,893,424 B of 0x1F0000).
 - Playlists (heavy JSON: 10 trending playlists = 405 KB).
 - Korochinskiy PRs #6 (TLS cross-signed chains) and #7 (32 Wi-Fi RX buffers): open; karabas-go ships
   our build with both (#82, #83).
+- Seek by the Xing TOC instead of the linear byte (a VBR file of another source).
