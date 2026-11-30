@@ -1,12 +1,18 @@
-// The screens (bank BANK_UI), 640x480 on the FT812. Ф3: the look for approval; the navigation is
-// simple. The strings are UTF-8 here and become the code page of the fonts at the build
-// (tools/cpsrc.py); the track data are UTF-8 and are turned into it by cp_from_utf8.
-//   Browse: the header with tabs, the list (8 rows: cover, title, artist, time), the panel of the
-//   track at the cursor (cover 150x150), the player bar.
+// The screens (bank BANK_UI), 640x480 on the FT812. The strings are UTF-8 here and become the code
+// page of the fonts at the build (tools/cpsrc.py); the track data are UTF-8 and are turned into it
+// by cp_from_utf8.
+//   Browse: the header with the tabs, the view: a title row (the period of the trending, the search
+//   field, the genre, the artist) and 7 rows (cover, title, artist, time), or the genres to pick;
+//   the panel of the row at the cursor (cover 150x150), the player bar.
 //   Playing: the 480x480 cover at half size, title, artist, progress, the controls, what is next.
-// Keys: Up / Down / PgUp / PgDn, Enter = play (and the big cover), Tab = the other screen,
-// Space = pause, S = stop, R = load again. make emujson (TEST_JSON): 1 loading, 2 no Wi-Fi settings,
-// 3 network error, 4 no cover, 0 back, P = a fake playing state.
+// The views are the lists of net.h (L_TREND, L_SEARCH, L_GENRE, L_ARTIST: 128 tracks each, kept
+// while another is shown) and the genre picker. The player keeps the record of its track (prec), so
+// it plays on through the list it came from while another is shown.
+// Keys: F1 / F2 / F3 the tabs, Up / Down / PgUp / PgDn (the next 20 tracks come at the end of a
+// list), Enter = play, Tab = the other screen, Space = pause, S = stop, R = load again, T = the
+// period, A = the tracks of the artist, Esc = back; in the search field the letters type (Ins =
+// Russian / Latin). make emujson (TEST_JSON): 1 loading, 2 no Wi-Fi settings, 3 network error,
+// 4 no cover, 0 back, P = a fake playing state.
 #include <string.h>
 #include "ts.h"
 #include "ft.h"
@@ -32,8 +38,9 @@
 
 #define W 640
 #define H 480
-#define ROWS   8
-#define ROW_Y  52
+#define ROWS   7                  // the rows of a list under its title row
+#define TITLE_Y 52
+#define ROW_Y  90
 #define ROW_H  46
 #define LIST_W 404
 #define PANEL_X 414
@@ -55,11 +62,30 @@
 enum { SCR_BROWSE, SCR_PLAYING };
 enum { ST_OK, ST_LOADING, ST_NOWIFI, ST_ERROR, ST_NOESP };
 
+enum { TAB_TREND, TAB_SEARCH, TAB_GENRE };
+#define V_GENRES 0xFE                 // view: the genre picker (else a list L_*)
+
 static uint8_t screen, state, err_code;
-static uint16_t cursor, top;
-static uint16_t thumb_of[8];          // the track whose cover is in slot s, 0xFFFF none
+static uint8_t tab, view = L_TREND, back_view;   // back_view: where Esc goes from the artist
+static uint16_t cur_of[LISTS], top_of[LISTS];   // the cursor and the first row of each list
+static uint16_t off_of[LISTS];        // the offset of the next page of a list
+static uint8_t more_of[LISTS];        // 1: a page came full, the next one may have more
+static uint8_t err_of[LISTS];         // the ESP status of a list that failed, 0 ok
+static uint8_t loaded_of[LISTS];      // 1: the list was fetched
+#define cursor cur_of[list_cur]
+#define top    top_of[list_cur]
+static uint8_t gcur, gtop, genre_i;   // the genre picker, the genre chosen
+static uint8_t period;                // the period of the trending: week, month, all time
+static char query[33];                // the search, in the code page
+static uint8_t qlen, sfocus = 1;      // sfocus: the keys go to the search field
+static char artist[48], artist_id[16];   // the artist of L_ARTIST
+static uint8_t more_now;              // the next page is being fetched (the bar says so)
+static uint16_t thumb_of[8];          // the record whose cover is in slot s (record & 7), 0xFFFF none
 static uint8_t thumb_ok[8];
-static uint16_t big_of = 0xFFFF, playing_i = 0xFFFF;
+static uint16_t big_of = 0xFFFF;      // the record whose 480x480 cover is in RAM_G
+static uint16_t prec = 0xFFFF;        // the record of the track of the player, 0xFFFF none
+#define SOLO_REC LIST_REC(LISTS, 0)   // the record of a playing track whose list was fetched again
+#define IN_LIST(r) ((r) / TRACKS_MAX < LISTS)
 static uint8_t big_ok, paused;
 enum { P_IDLE, P_CONNECT, P_PLAY, P_FAIL };
 static uint8_t pstate, psrc, pfail;   // the player: state, the source tried, why it failed
@@ -71,8 +97,7 @@ static zf_info_t esp;
 static zf_audio_t au;
 static char ip[16];
 static char t1[128], t2[128], t3[64], line[96];
-static const char url_trending[] = API_BASE "/tracks/trending?limit=20&" APP_NAME_Q;
-static char url_buf[160];
+static char url_buf[300];
 #ifdef TEST_JSON
 static uint8_t fake_play, no_cover;
 #endif
@@ -181,7 +206,7 @@ static void cover(int16_t x, int16_t y, uint16_t size, uint8_t ok, uint32_t addr
        OPT_CENTERX, C_DIM, "♪");
 }
 
-static uint8_t thumb_here(uint16_t i) { return thumb_of[i & 7] == i && thumb_ok[i & 7]; }
+static uint8_t thumb_here(uint16_t r) { return thumb_of[r & 7] == r && thumb_ok[r & 7]; }
 
 // ---- parts
 
@@ -232,6 +257,24 @@ static void end(void)
   ft_flush();
 }
 
+// ---- the views
+
+static const char *const genres[] = {
+  "Electronic", "House", "Techno", "Tech House", "Deep House", "Trance", "Drum & Bass", "Dubstep",
+  "Trap", "Hip-Hop/Rap", "Pop", "Rock", "Alternative", "Metal", "Punk", "Experimental", "Ambient",
+  "Downtempo", "Lo-Fi", "Jazz", "Funk", "R&B/Soul", "Disco", "Electro", "Future Bass",
+  "Future House", "Progressive House", "Tropical House", "Hardstyle", "Glitch Hop", "Jungle",
+  "Moombahton", "Dancehall", "Reggae", "Latin", "World", "Folk", "Acoustic", "Country", "Blues",
+  "Classical", "Soundtrack", "Vaporwave", "Hyperpop", "Jersey Club", "Devotional", "Kids",
+  "Comedy", "Spoken Word", "Podcasts", "Audiobooks",
+};
+#define GENRES (sizeof genres / sizeof genres[0])
+static const char *const periods[3] = { "week", "month", "allTime" };
+static const char *const period_ru[3] = { "за неделю", "за месяц", "за всё время" };
+
+static uint8_t is_list(void) { return view != V_GENRES; }
+#define REC(i) LIST_REC(list_cur, (i))
+
 static void header(void)
 {
   static const char *const tabs[3] = { "Тренды", "Поиск", "Жанры" };
@@ -241,8 +284,8 @@ static void header(void)
   text(FONT_L, 18 + font_width(FONT_XS, "karabas") + 4, 1, 0, C_TEXT, "audius");
   for (i = 0; i < 3; i++) {
     w = font_width(FONT_S, tabs[i]);
-    text(FONT_S, x, 9, 0, i == 0 ? C_TEXT : C_DIM, tabs[i]);
-    if (i == 0) rect(x, 36, x + w, 39, 1, C_ACCENT);
+    text(FONT_S, x, 9, 0, i == tab ? C_TEXT : C_DIM, tabs[i]);
+    if (i == tab) rect(x, 36, x + w, 39, 1, C_ACCENT);
     x += w + 22;
   }
   // the network: a dot and the name of the Wi-Fi
@@ -253,56 +296,135 @@ static void header(void)
   ft_c(DL_END());
   if (wcfg.ssid[0]) {
     cp_from_utf8(t3, wcfg.ssid, 40);
-    text(FONT_XS, W - 28, 13, OPT_RIGHTX, C_DIM, font_fit(FONT_XS, t3, 120, line, sizeof line));
+    text(FONT_XS, W - 28, 13, OPT_RIGHTX, C_DIM, font_fit(FONT_XS, t3, 100, line, sizeof line));
   }
   rect(0, 44, W, 45, 0, C_PANEL);
 }
 
-// a message in the middle of the list area: two lines and an optional spinner
-static void message(const char *a, const char *b, uint8_t spin)
+// a message: two lines and an optional spinner, centred at cx
+static void message(int16_t cx, const char *a, const char *b, uint8_t spin)
 {
   int16_t cy = 200;
-  if (spin) { spinner(W / 2, cy - 40); cy += 4; }
-  text(FONT_S, W / 2, cy, OPT_CENTERX, C_TEXT, a);
-  if (b) text(FONT_XS, W / 2, cy + 30, OPT_CENTERX, C_DIM, b);
+  if (spin) { spinner(cx, cy - 40); cy += 4; }
+  text(FONT_S, cx, cy, OPT_CENTERX, C_TEXT, a);
+  if (b) text(FONT_XS, cx, cy + 30, OPT_CENTERX, C_DIM, b);
 }
 
-static void track_strings(uint16_t i)
+static void track_strings(uint16_t r)
 {
-  track_t *t = track_at(i);
+  track_t *t = track_at(r);
   cp_from_utf8(t1, t->title, 120);
   cp_from_utf8(t2, t->artist, 60);
 }
 
+// the title row of the view: what it is on the left, its keys on the right
+static void title_row(void)
+{
+  const char *keys = 0;
+  char *p;
+  int16_t y = TITLE_Y;
+  switch (view) {
+  case L_TREND:
+    fmt_str(fmt_str(line, "Популярное "), period_ru[period]);
+    keys = "T — период";
+    break;
+  case L_SEARCH:
+    rect(8, y - 2, LIST_W - 6, y + 32, 8, sfocus ? C_SEL : C_PANEL);
+    if (sfocus) rect(8, y + 30, LIST_W - 6, y + 32, 1, C_ACCENT);
+    if (qlen) {
+      font_fit(FONT_S, query, LIST_W - 80, line, sizeof line);
+      text(FONT_S, 20, y + 4, 0, C_TEXT, line);
+      if (sfocus && (frames() & 32)) {
+        int16_t x = 21 + font_width(FONT_S, line);
+        rect(x, y + 6, x + 2, y + 26, 0, C_ACCENT);
+      }
+    } else {
+      text(FONT_S, 20, y + 4, 0, C_DIM, sfocus ? "Название или исполнитель" : "Поиск: F2");
+      if (sfocus && (frames() & 32)) rect(19, y + 6, 21, y + 26, 0, C_ACCENT);
+    }
+    if (sfocus) text(FONT_XS, LIST_W - 18, y + 8, OPT_RIGHTX, C_DIM, kbd.rus ? "РУС" : "LAT");
+    return;
+  case L_GENRE:
+    p = fmt_str(line, genres[genre_i]);
+    p = fmt_str(p, " · ");
+    fmt_str(p, period_ru[period]);
+    keys = "Esc — жанры";
+    break;
+  case L_ARTIST:
+    fmt_str(line, artist);
+    keys = "Esc — назад";
+    break;
+  default:
+    fmt_str(line, "Жанры");
+    keys = "Enter — популярное жанра";
+  }
+  text(FONT_XS, LIST_W - 16, y + 8, OPT_RIGHTX, C_DIM, keys);
+  font_fit(FONT_S, line, LIST_W - 40 - font_width(FONT_XS, keys), t3, sizeof t3);
+  text(FONT_S, 18, y + 4, 0, C_TEXT, t3);
+}
+
+static void scroll_mark(uint16_t first, uint16_t count)
+{
+  if (count > ROWS) {                   // where the page is in the list
+    uint16_t h = (ROWS * ROW_H) * ROWS / count;
+    uint16_t y0 = ROW_Y + (uint32_t)(ROWS * ROW_H - h) * first / (count - ROWS);
+    rect(LIST_W - 3, y0, LIST_W - 1, y0 + h, 1, C_TRACK);
+  }
+}
+
 static void list(void)
 {
-  uint16_t i, y, n, tw;
+  uint16_t i, y, n, tw, r;
   track_t *t;
+  uint8_t sel = !(view == L_SEARCH && sfocus);
+  if (!track_count) {
+    if (err_of[list_cur]) {
+      fmt_str(fmt_hex8(fmt_str(t3, "Audius не ответил (код #"), err_of[list_cur]), ")");
+      message(LIST_W / 2, t3, "R — попробовать снова", 0);
+    } else if (view == L_SEARCH && !loaded_of[L_SEARCH])
+      message(LIST_W / 2, "Что ищем?", "Напечатайте и нажмите Enter", 0);
+    else message(LIST_W / 2, "Ничего не нашлось", view == L_SEARCH ? "Попробуйте другие слова" : 0, 0);
+    return;
+  }
   for (n = 0; n < ROWS && top + n < track_count; n++) {
     i = top + n;
+    r = REC(i);
     y = ROW_Y + n * ROW_H;
-    if (i == cursor) {
+    if (i == cursor && sel) {
       rect(8, y, LIST_W - 6, y + ROW_H - 4, 8, C_SEL);
       rect(8, y + 8, 11, y + ROW_H - 12, 1, C_ACCENT);
     }
-    t = track_at(i);
+    t = track_at(r);
     fmt_mss(line, t->duration);
     tw = font_width(FONT_XS, line);
     text(FONT_XS, LIST_W - 16, y + 5, OPT_RIGHTX, C_DIM, line);
     fmt_u32(line, i + 1);
-    text(FONT_XS, 38, y + 5, OPT_RIGHTX, i == playing_i ? C_ACCENT : C_DIM, line);
-    if (thumb_here(i)) bitmap(THUMB_ADDR(i & 7), 150, 46, y + 3, THUMB);
+    text(FONT_XS, 38, y + 5, OPT_RIGHTX, r == prec ? C_ACCENT : C_DIM, line);
+    if (thumb_here(r)) bitmap(THUMB_ADDR(r & 7), 150, 46, y + 3, THUMB);
     else rect(46, y + 3, 46 + THUMB, y + 3 + THUMB, 4, C_TRACK);
-    track_strings(i);
-    text(FONT_S, 92, y + 1, 0, i == playing_i ? C_ACCENT : C_TEXT,
+    track_strings(r);
+    text(FONT_S, 92, y + 1, 0, r == prec ? C_ACCENT : C_TEXT,
          font_fit(FONT_S, t1, LIST_W - 16 - 10 - tw - 92, line, sizeof line));
     text(FONT_XS, 92, y + 23, 0, C_DIM, font_fit(FONT_XS, t2, LIST_W - 92 - 24, line, sizeof line));
   }
-  if (track_count > ROWS) {             // where the page is in the list
-    uint16_t h = (ROWS * ROW_H) * ROWS / track_count;
-    uint16_t y0 = ROW_Y + (uint32_t)(ROWS * ROW_H - h) * top / (track_count - ROWS);
-    rect(LIST_W - 3, y0, LIST_W - 1, y0 + h, 1, C_TRACK);
+  if (more_now) text(FONT_XS, LIST_W / 2, BAR_Y - 22, OPT_CENTERX, C_DIM, "Загружаю ещё…");
+  scroll_mark(top, track_count);
+}
+
+static void genre_list(void)
+{
+  uint8_t n, g;
+  uint16_t y;
+  for (n = 0; n < ROWS && gtop + n < GENRES; n++) {
+    g = gtop + n;
+    y = ROW_Y + n * ROW_H;
+    if (g == gcur) {
+      rect(8, y, LIST_W - 6, y + ROW_H - 4, 8, C_SEL);
+      rect(8, y + 8, 11, y + ROW_H - 12, 1, C_ACCENT);
+    }
+    text(FONT_S, 24, y + 10, 0, g == genre_i && loaded_of[L_GENRE] ? C_ACCENT : C_TEXT, genres[g]);
   }
+  scroll_mark(gtop, GENRES);
 }
 
 static void panel(void)
@@ -310,17 +432,27 @@ static void panel(void)
   track_t *t;
   char *p;
   int16_t x = PANEL_X + 10, y;
-  rect(PANEL_X, ROW_Y, W - 10, BAR_Y - 10, 10, C_PANEL);
+  uint16_t r;
+  rect(PANEL_X, TITLE_Y - 2, W - 10, BAR_Y - 10, 10, C_PANEL);
+  if (!is_list()) {
+    text(FONT_L, PANEL_X + (W - 10 - PANEL_X) / 2, 150, OPT_CENTERX, C_TEXT,
+         font_fit(FONT_L, genres[gcur], W - 30 - PANEL_X, line, sizeof line));
+    fmt_str(fmt_str(line, "популярное "), period_ru[period]);
+    text(FONT_XS, PANEL_X + (W - 10 - PANEL_X) / 2, 196, OPT_CENTERX, C_DIM, line);
+    text(FONT_XS, PANEL_X + (W - 10 - PANEL_X) / 2, BAR_Y - 40, OPT_CENTERX, C_DIM, "Enter — выбрать");
+    return;
+  }
   if (!track_count) return;
-  cover(PANEL_X + (W - 10 - PANEL_X - 150) / 2, ROW_Y + 12, 150, thumb_here(cursor), THUMB_ADDR(cursor & 7), 150);
-  track_strings(cursor);
-  y = ROW_Y + 172;
+  r = REC(cursor);
+  cover(PANEL_X + (W - 10 - PANEL_X - 150) / 2, TITLE_Y + 10, 150, thumb_here(r), THUMB_ADDR(r & 7), 150);
+  track_strings(r);
+  y = TITLE_Y + 170;
   font_wrap2(FONT_S, t1, W - 20 - x, line, t3, sizeof t3);
   text(FONT_S, x, y, 0, C_TEXT, line);
   if (t3[0]) { y += 24; text(FONT_S, x, y, 0, C_TEXT, t3); }
   y += 28;
   text(FONT_XS, x, y, 0, C_ACCENT, font_fit(FONT_XS, t2, W - 20 - x, line, sizeof line));
-  t = track_at(cursor);
+  t = track_at(r);
   p = fmt_mss(line, t->duration);
   p = fmt_str(p, "  ·  ");
   p = fmt_u32(p, t->plays);
@@ -330,6 +462,8 @@ static void panel(void)
     cp_from_utf8(t3, t->genre, 30);
     text(FONT_XS, x, y + 46, 0, C_DIM, t3);
   }
+  if (view != L_ARTIST)
+    text(FONT_XS, PANEL_X + (W - 10 - PANEL_X) / 2, BAR_Y - 62, OPT_CENTERX, C_DIM, "A — треки автора");
   text(FONT_XS, PANEL_X + (W - 10 - PANEL_X) / 2, BAR_Y - 40, OPT_CENTERX, C_DIM, "Enter — слушать");
 }
 
@@ -357,18 +491,19 @@ static void player_bar(void)
   track_t *t;
   char *p;
   rect(0, BAR_Y, W, H, 0, C_BAR);
-  if (playing_i == 0xFFFF) {
-    text(FONT_XS, 18, BAR_Y + 15, 0, C_DIM,
-         "Вверх / вниз — выбор   Enter — слушать   Tab — плеер   R — обновить");
+  if (prec == 0xFFFF) {
+    text(FONT_XS, 18, BAR_Y + 15, 0, C_DIM, view == L_SEARCH && sfocus ?
+         "Enter — искать   Ins — рус / лат   Вниз — к списку   F1 / F3 — вкладки" :
+         "F1–F3 — вкладки   Вверх / вниз — выбор   Enter — слушать   Tab — плеер");
     return;
   }
   play_icon(18, BAR_Y + 15, 18, !paused);
-  track_strings(playing_i);
+  track_strings(prec);
   font_fit(FONT_XS, t1, 300, t3, sizeof t3);
   text(FONT_XS, 50, BAR_Y + 6, 0, C_TEXT, t3);
   text(FONT_XS, 50 + font_width(FONT_XS, t3) + 8, BAR_Y + 6, 0, C_DIM,
        font_fit(FONT_XS, t2, 440 - font_width(FONT_XS, t3), line, sizeof line));
-  t = track_at(playing_i);
+  t = track_at(prec);
   bar(50, BAR_Y + 32, 500, 4, elapsed(), t->duration, C_ACCENT);
   if (pstatus()) {
     text(FONT_XS, W - 18, BAR_Y + 24, OPT_RIGHTX, pstate == P_FAIL ? C_BAD : C_DIM, pstatus());
@@ -385,21 +520,29 @@ static void browse(void)
   begin();
   header();
   switch (state) {
-  case ST_LOADING: message("Загружаю тренды…", "discoveryprovider.audius.co", 1); break;
-  case ST_NOESP: message("ZiFi32 не отвечает", "Нужна плата с ESP32: Karabas Mini G или ZX Evolution + ZiFi32", 0); break;
+  case ST_LOADING: message(W / 2, "Загружаю…", "discoveryprovider.audius.co", 1); break;
+  case ST_NOESP: message(W / 2, "ZiFi32 не отвечает", "Нужна плата с ESP32: Karabas Mini G или ZX Evolution + ZiFi32", 0); break;
   case ST_NOWIFI:
-    message("Нет настроек Wi-Fi", "Нет /zifi/gopher.ini на SD: задайте сеть в karabas gopher (F9 — Wi-Fi)", 0);
+    message(W / 2, "Нет настроек Wi-Fi", "Нет /zifi/gopher.ini на SD: задайте сеть в karabas gopher (F9 — Wi-Fi)", 0);
     break;
   case ST_ERROR:
     fmt_str(fmt_hex8(fmt_str(t3, "Audius не ответил (код #"), err_code), ")");
-    message(t3, "R — попробовать снова", 0);
+    message(W / 2, t3, "R — попробовать снова", 0);
     break;
   default:
-    list();
+    title_row();
+    if (is_list()) list(); else genre_list();
     panel();
   }
   player_bar();
   end();
+}
+
+// the record the playing screen shows: the player's, else the cursor's; 0xFFFF none
+static uint16_t shown_rec(void)
+{
+  if (prec != 0xFFFF) return prec;
+  return is_list() && track_count ? REC(cursor) : 0xFFFF;
 }
 
 static void playing_screen(void)
@@ -407,19 +550,20 @@ static void playing_screen(void)
   track_t *t;
   char *p;
   int16_t x = 300, y;
-  uint16_t i = playing_i != 0xFFFF ? playing_i : cursor;
+  uint16_t r = shown_rec(), pi;
+  uint8_t me = r == prec;
   begin();
   header();
-  if (!track_count) { player_bar(); end(); return; }
-  cover(32, 66, 240, big_ok && big_of == i, BIG_ADDR, 480);
-  track_strings(i);
+  if (r == 0xFFFF) { player_bar(); end(); return; }
+  cover(32, 66, 240, big_ok && big_of == r, BIG_ADDR, 480);
+  track_strings(r);
   font_wrap2(FONT_L, t1, W - 24 - x, line, t3, sizeof t3);
   y = 66;
   text(FONT_L, x, y, 0, C_TEXT, line);
   if (t3[0]) { y += 36; text(FONT_L, x, y, 0, C_TEXT, t3); }
   y += 46;
   text(FONT_S, x, y, 0, C_ACCENT, font_fit(FONT_S, t2, W - 24 - x, line, sizeof line));
-  t = track_at(i);
+  t = track_at(r);
   y += 30;
   p = line;
   if (t->genre[0]) {
@@ -431,12 +575,14 @@ static void playing_screen(void)
   fmt_str(p, " прослушиваний");
   text(FONT_XS, x, y, 0, C_DIM, font_fit(FONT_XS, line, W - 24 - x, t3, sizeof t3));
   // the progress
-  bar(x, 254, W - 24, 6, playing_i == i ? elapsed() : 0, t->duration, C_ACCENT);
-  if (playing_i == i && pstatus()) text(FONT_XS, x, 266, 0, pstate == P_FAIL ? C_BAD : C_DIM, pstatus());
+  t = track_at(r);
+  bar(x, 254, W - 24, 6, me ? elapsed() : 0, t->duration, C_ACCENT);
+  if (me && pstatus()) text(FONT_XS, x, 266, 0, pstate == P_FAIL ? C_BAD : C_DIM, pstatus());
   else {
-    fmt_mss(line, playing_i == i ? elapsed() : 0);
+    fmt_mss(line, me ? elapsed() : 0);
     text(FONT_XS, x, 266, 0, C_DIM, line);
   }
+  t = track_at(r);
   fmt_mss(line, t->duration);
   text(FONT_XS, W - 24, 266, OPT_RIGHTX, C_DIM, line);
   // the controls
@@ -446,7 +592,7 @@ static void playing_screen(void)
   ft_c(DL_BEGIN(FT_POINTS));
   ft_c(DL_VERTEX2F(x + 158, 329));
   ft_c(DL_END());
-  play_icon(x + 146, 317, 24, playing_i == i && !paused);
+  play_icon(x + 146, 317, 24, me && !paused);
   skip_icon(x + 242, 318, 22, 1);
   if (vol_shown) {
     if (volume) {
@@ -456,9 +602,10 @@ static void playing_screen(void)
     } else fmt_str(line, "Громкость: полная");
     text(FONT_XS, x + 158, 366, OPT_CENTERX, C_DIM, line);
   }
-  // what is next
-  if (i + 1 < track_count) {
-    track_strings(i + 1);
+  // what is next in the list of the track
+  pi = r % TRACKS_MAX;
+  if (IN_LIST(r) && pi + 1 < list_n[r / TRACKS_MAX]) {
+    track_strings(r + 1);
     p = fmt_str(line, "Далее: ");
     font_fit(FONT_XS, t2, 140, t3, sizeof t3);
     p = fmt_str(p, t3);
@@ -508,16 +655,74 @@ static void forget_covers(void)
   big_of = 0xFFFF;
 }
 
-static void load_list(void)
+// the request of list l at its offset, into url_buf (RAM: bank 2 cannot see this bank)
+static void list_url(uint8_t l)
 {
-  state = ST_LOADING;
+  char *p = fmt_str(url_buf, API_BASE);
+  switch (l) {
+  case L_TREND:
+  case L_GENRE:
+    p = fmt_str(p, "/tracks/trending?time=");
+    p = fmt_str(p, periods[period]);
+    if (l == L_GENRE) { p = fmt_str(p, "&genre="); p = fmt_urlenc(p, genres[genre_i]); }
+    break;
+  case L_SEARCH:
+    p = fmt_str(p, "/tracks/search?query=");
+    p = fmt_urlenc(p, query);
+    break;
+  default:
+    p = fmt_str(p, "/users/");
+    p = fmt_str(p, artist_id);
+    p = fmt_str(p, "/tracks?sort=date");
+  }
+  p = fmt_str(p, "&limit=20&offset=");
+  p = fmt_u32(p, off_of[l]);
+  fmt_str(p, "&" APP_NAME_Q);
+}
+
+
+// list l is fetched again: a cover of its old records is not theirs any more; the playing track
+// keeps its record in SOLO_REC (it plays to its end, no next one)
+static void list_gone(uint8_t l)
+{
+  uint8_t s, k;
+  for (s = 0; s < 8; s++) if (thumb_of[s] / TRACKS_MAX == l) thumb_of[s] = 0xFFFF;
+  if (big_of / TRACKS_MAX == l) big_of = 0xFFFF;
+  if (prec == 0xFFFF || prec / TRACKS_MAX != l) return;
+  for (k = 0; k < 4; k++) {                 // 512 bytes through t1, 128 at a time
+    memcpy(t1, (uint8_t *)track_at(prec) + k * 128, 128);
+    memcpy((uint8_t *)track_at(SOLO_REC) + k * 128, t1, 128);
+  }
+  prec = SOLO_REC;
+}
+
+// list l from the start, or its next page (more)
+static void fetch_list(uint8_t l, uint8_t more)
+{
+  uint16_t had;
+  list_cur = l;
+  if (!more) { off_of[l] = 0; cur_of[l] = top_of[l] = 0; list_n[l] = 0; list_gone(l); }
+  had = list_n[l];
+  if (more) more_now = 1; else state = ST_LOADING;
   wait_draw();
-  strcpy(url_buf, url_trending);    // a constant of this bank is gone while bank 2 runs
-  net_fetch(url_buf);
-  cursor = top = 0;
-  forget_covers();
-  if (fetch.err) { state = ST_ERROR; err_code = fetch.status; }
-  else state = ST_OK;
+  list_url(l);
+  net_fetch(url_buf, more);
+  more_now = 0;
+  if (state == ST_LOADING) state = ST_OK;
+  err_of[l] = fetch.err ? (fetch.status ? fetch.status : fetch.err) : 0;
+  loaded_of[l] = 1;
+  off_of[l] += 20;
+  more_of[l] = !fetch.err && list_n[l] > had && list_n[l] < TRACKS_MAX;
+}
+
+// show view v (a list: fetched the first time)
+static void show(uint8_t v)
+{
+  view = v;
+  idle = 0;
+  if (v == V_GENRES) return;
+  list_cur = v;
+  if (!loaded_of[v] && (v != L_SEARCH || qlen)) fetch_list(v, 0);
 }
 
 static void move(int16_t d)
@@ -530,6 +735,16 @@ static void move(int16_t d)
   if (cursor < top) top = cursor;
   if (cursor >= top + ROWS) top = cursor - ROWS + 1;
   idle = 0;
+}
+
+static void gmove(int16_t d)
+{
+  int16_t c = (int16_t)gcur + d;
+  if (c < 0) c = 0;
+  if (c >= (int16_t)GENRES) c = GENRES - 1;
+  gcur = (uint8_t)c;
+  if (gcur < gtop) gtop = gcur;
+  if (gcur >= gtop + ROWS) gtop = gcur - ROWS + 1;
 }
 
 // the next source of the stream (stream.url, then the mirrors): AUDIO_URL; P_FAIL when none is left
@@ -550,49 +765,51 @@ static void try_source(void)
 // other rows' after 40 (a fetch takes seconds and the keys wait for it)
 static uint8_t cover_job(void)
 {
-  uint16_t i, n;
+  uint16_t i, n, r;
   uint8_t pass, st, s;
-  if (state != ST_OK || !track_count) return 0;
+  if (state != ST_OK) return 0;
   if (screen == SCR_PLAYING) {
-    i = playing_i != 0xFFFF ? playing_i : cursor;
-    if (big_of == i || idle < 4) return 0;
-    st = net_cover_state(i, 1);
+    r = shown_rec();
+    if (r == 0xFFFF || big_of == r || idle < 4) return 0;
+    st = net_cover_state(r, 1);
 #ifdef TEST_JSON
     if (no_cover) st = COV_NONE;
 #endif
-    big_ok = st != COV_NONE && (dbg_cover = net_cover(i, BIG_ADDR, 1)) == 0;
-    big_of = i;
+    big_ok = st != COV_NONE && (dbg_cover = net_cover(r, BIG_ADDR, 1)) == 0;
+    big_of = r;
     memset(thumb_of, 0xFF, sizeof thumb_of);           // the area is the big cover's now
     return 1;
   }
+  if (!is_list() || !track_count) return 0;
   for (pass = 0; pass < 2; pass++)
     for (n = 0; n <= ROWS; n++) {
       i = n ? top + n - 1 : cursor;                     // the cursor first
-      if (i >= track_count || thumb_of[s = i & 7] == i) continue;
-      st = net_cover_state(i, 0);
+      if (i >= track_count) continue;
+      r = REC(i);
+      if (thumb_of[s = r & 7] == r) continue;
+      st = net_cover_state(r, 0);
 #ifdef TEST_JSON
       if (no_cover) st = COV_NONE;
 #endif
       if (st == COV_NET && (!pass || idle < (n ? 40 : 20))) continue;
-      thumb_ok[s] = st != COV_NONE && (dbg_cover = net_cover(i, THUMB_ADDR(s), 0)) == 0;
-      thumb_of[s] = i;
+      thumb_ok[s] = st != COV_NONE && (dbg_cover = net_cover(r, THUMB_ADDR(s), 0)) == 0;
+      thumb_of[s] = r;
       big_of = 0xFFFF;
       return 1;
     }
   return 0;
 }
 
-// the stream first (the sound starts sooner), then the big cover (a slow or failing cover host
-// would hold the sound back)
-static void play(uint16_t i)
+// the stream first (the sound starts sooner); the big cover comes from cover_job
+static void play(uint16_t r)
 {
-  playing_i = i;
+  prec = r;
   paused = 0;
   memset(&au, 0, sizeof au);
 #ifndef TEST_JSON
   pstate = P_CONNECT;
   wait_draw();                       // "connecting" while the stream URL is fetched
-  strcpy(url_buf, track_at(i)->id);  // RAM for bank 2
+  strcpy(url_buf, track_at(r)->id);  // RAM for bank 2
   psrc = 0;
   if ((pfail = net_stream(url_buf)) != 0) { zf_audio_stop(); pstate = P_FAIL; }
   else try_source();
@@ -602,12 +819,22 @@ static void play(uint16_t i)
 #endif
 }
 
-// the player, about 4 times a second: a source that gives no sound in 8 s (or an error) -> the
-// next one; the end of the track (the radio path would start it again) -> the next track
+static void stop(void)
+{
+  zf_audio_stop();
+  prec = 0xFFFF;
+  pstate = P_IDLE;
+#ifdef TEST_JSON
+  fake_play = 0;
+#endif
+}
+
+// the player, about 4 times a second: a source that gives no sound in 20 s (or an error) -> the
+// next one; the end of the track (the radio path would start it again) -> the next one of its list
 static void poll_player(void)
 {
   track_t *t;
-  if (playing_i == 0xFFFF || pstate == P_IDLE || pstate == P_FAIL) return;
+  if (prec == 0xFFFF || pstate == P_IDLE || pstate == P_FAIL) return;
 #ifndef TEST_JSON
   if (zf_audio_state(&au)) return;
 #endif
@@ -620,17 +847,146 @@ static void poll_player(void)
     }
     return;
   }
-  t = track_at(playing_i);
+  t = track_at(prec);
   if (t->duration && (uint32_t)(au.rate ? au.played / au.rate : 0) >= t->duration) {
-    if (playing_i + 1 < track_count) play(playing_i + 1);
-    else { zf_audio_stop(); playing_i = 0xFFFF; pstate = P_IDLE; }
+    if (IN_LIST(prec) && prec % TRACKS_MAX + 1 < list_n[prec / TRACKS_MAX]) play(prec + 1);
+    else stop();
+  }
+}
+
+// a command letter of the Latin or the Russian layout (the same key), lower case; 0 none
+static uint8_t cmd(uint16_t k)
+{
+  uint8_t c = (uint8_t)K_CODE(k);
+  if (k & (KM_CTRL | KM_ALT) || K_CODE(k) > 0xFF) return 0;
+  switch (c) {
+  case 0xEB: case 0x9B: return 's';    // ы
+  case 0xAA: case 0x8A: return 'r';    // к
+  case 0xE4: case 0x94: return 'a';    // ф
+  case 0xA5: case 0x85: return 't';    // е
+  case 0xA2: case 0x82: return 'd';    // в
+  case 0xA7: case 0x87: return 'p';    // з
+  }
+  return c >= 'A' && c <= 'Z' ? c + 32 : c;
+}
+
+// a key of the search field: 1 taken
+static uint8_t field_key(uint16_t k)
+{
+  uint16_t c = K_CODE(k);
+  switch (c) {
+  case K_ENTER:
+    if (qlen) {
+      fetch_list(L_SEARCH, 0);
+      if (track_count) sfocus = 0;
+    }
+    return 1;
+  case K_BS: if (qlen) query[--qlen] = 0; return 1;
+  case K_ESC: qlen = 0; query[0] = 0; return 1;
+  case K_DOWN: if (list_n[L_SEARCH]) sfocus = 0; return 1;
+  case K_INS: kbd.rus ^= 1; return 1;
+  }
+  if (c >= 0x20 && c <= 0xFF && !(k & (KM_CTRL | KM_ALT))) {
+    if (qlen < sizeof query - 1 && (qlen || c != ' ')) { query[qlen++] = (char)c; query[qlen] = 0; }
+    return 1;
+  }
+  return 0;
+}
+
+static void key(uint16_t k)
+{
+  uint16_t c = K_CODE(k);
+  uint8_t ch;
+  // everywhere
+  switch (c) {
+  case K_F1: tab = TAB_TREND; screen = SCR_BROWSE; show(L_TREND); return;
+  case K_F1 + 1: tab = TAB_SEARCH; screen = SCR_BROWSE; if (!list_n[L_SEARCH]) sfocus = 1; show(L_SEARCH); return;
+  case K_F1 + 2: tab = TAB_GENRE; screen = SCR_BROWSE; show(loaded_of[L_GENRE] ? L_GENRE : V_GENRES); return;
+  case K_TAB: screen ^= 1; idle = 0; return;
+  }
+  if (screen == SCR_BROWSE && view == L_SEARCH && sfocus && state == ST_OK && field_key(k)) return;
+  switch (c) {
+  case K_UP:
+    if (!is_list()) gmove(-1);
+    else if (view == L_SEARCH && !cursor) sfocus = 1;
+    else move(-1);
+    return;
+  case K_DOWN: if (is_list()) move(1); else gmove(1); return;
+  case K_PGUP: if (is_list()) move(-ROWS); else gmove(-ROWS); return;
+  case K_PGDN: if (is_list()) move(ROWS); else gmove(ROWS); return;
+  case K_LEFT: if (prec != 0xFFFF && IN_LIST(prec) && prec % TRACKS_MAX) play(prec - 1); return;
+  case K_RIGHT:
+    if (prec != 0xFFFF && IN_LIST(prec) && prec % TRACKS_MAX + 1 < list_n[prec / TRACKS_MAX]) play(prec + 1);
+    return;
+  case K_ESC:
+    if (screen == SCR_PLAYING) screen = SCR_BROWSE;
+    else if (view == L_ARTIST) show(back_view);
+    else if (view == L_GENRE) show(V_GENRES);
+    return;
+  case K_ENTER:
+    if (state != ST_OK) return;
+    if (!is_list()) {
+      if (gcur != genre_i || !loaded_of[L_GENRE]) { genre_i = gcur; loaded_of[L_GENRE] = 0; }
+      show(L_GENRE);
+    } else if (track_count) { play(REC(cursor)); screen = SCR_PLAYING; idle = 0; }
+    return;
+  case ' ':
+    if (pstate == P_PLAY) { paused ^= 1; zf_audio_pause(paused); }
+    return;
+  case '+': case '=':
+    if (volume >= 4) volume -= 4; else volume = 0;
+    zf_audio_volume(volume);
+    vol_shown = 120;
+    return;
+  case '-':
+    if (volume < 80) volume += 4;
+    zf_audio_volume(volume);
+    vol_shown = 120;
+    return;
+  }
+  ch = cmd(k);
+  switch (ch) {
+  case 'd': dbg_show ^= 1; break;
+  case 's': stop(); break;
+  case 'r':
+#ifndef TEST_JSON
+    if (state != ST_NOESP && state != ST_OK) connect();
+#endif
+    if (state == ST_OK && is_list() && (view != L_SEARCH || qlen)) fetch_list(view, 0);
+    break;
+  case 't':
+    if (view == L_TREND || view == L_GENRE || view == V_GENRES) {
+      period = (period + 1) % 3;
+      loaded_of[L_TREND] = loaded_of[L_GENRE] = 0;
+      if (is_list() && state == ST_OK) fetch_list(view, 0);
+    }
+    break;
+  case 'a':
+    if (is_list() && view != L_ARTIST && track_count && state == ST_OK) {
+      track_t *t = track_at(REC(cursor));
+      if (!t->user_id[0]) break;
+      strcpy(artist_id, t->user_id);
+      cp_from_utf8(artist, t->artist, sizeof artist - 1);
+      back_view = view;
+      loaded_of[L_ARTIST] = 0;
+      show(L_ARTIST);
+    }
+    break;
+#ifdef TEST_JSON
+  case '1': state = ST_LOADING; break;
+  case '2': state = ST_NOWIFI; break;
+  case '3': state = ST_ERROR; err_code = 0xB2; break;
+  case '4': no_cover ^= 1; forget_covers(); break;
+  case '0': state = ST_OK; break;
+  case 'p': if (is_list() && track_count) play(REC(cursor)); break;
+#endif
   }
 }
 
 void ui_main(void) BANKED
 {
   uint16_t k;
-  uint32_t seen;
+  uint32_t seen, polled = 0;
   TS_BORDER = 0;
   kbd_init();
   forget_covers();
@@ -647,67 +1003,25 @@ void ui_main(void) BANKED
   wait_draw();
 #ifdef TEST_JSON
   wifi_cfg_read();
-  load_list();
+  state = ST_OK;
+  show(L_TREND);
 #else
   if (!zf_detect(&esp)) state = ST_NOESP;
   else {
     connect();
-    if (state == ST_OK) load_list();
+    if (state == ST_OK) show(L_TREND);
   }
 #endif
   seen = frames();
   for (;;) {
-    while ((k = kbd_get()) != K_NONE) {
-      switch (K_CODE(k)) {
-      case K_UP: move(-1); break;
-      case K_DOWN: move(1); break;
-      case K_PGUP: move(-ROWS); break;
-      case K_PGDN: move(ROWS); break;
-      case K_LEFT: if (playing_i != 0xFFFF && playing_i) play(playing_i - 1); break;
-      case K_RIGHT: if (playing_i != 0xFFFF && playing_i + 1 < track_count) play(playing_i + 1); break;
-      case K_TAB: screen ^= 1; idle = 0; break;
-      case K_ENTER: if (track_count) { play(cursor); screen = SCR_PLAYING; } break;
-      case ' ':
-        if (pstate == P_PLAY) { paused ^= 1; zf_audio_pause(paused); }
-        break;
-      case '+': case '=':
-        if (volume >= 4) volume -= 4; else volume = 0;
-        zf_audio_volume(volume);
-        vol_shown = 120;
-        break;
-      case '-':
-        if (volume < 80) volume += 4;
-        zf_audio_volume(volume);
-        vol_shown = 120;
-        break;
-      case 'd': case 'D': dbg_show ^= 1; break;
-      case 's': case 'S':
-        zf_audio_stop();
-        playing_i = 0xFFFF;
-        pstate = P_IDLE;
-#ifdef TEST_JSON
-        fake_play = 0;
-#endif
-        break;
-      case 'r': case 'R':
-#ifndef TEST_JSON
-        if (state != ST_NOESP) connect();
-#endif
-        if (state != ST_NOESP && state != ST_NOWIFI) load_list();
-        break;
-#ifdef TEST_JSON
-      case '1': state = ST_LOADING; break;
-      case '2': state = ST_NOWIFI; break;
-      case '3': state = ST_ERROR; err_code = 0xB2; break;
-      case '4': no_cover ^= 1; forget_covers(); break;
-      case '0': state = ST_OK; break;
-      case 'p': case 'P': play(cursor); break;
-#endif
-      }
-    }
+    while ((k = kbd_get()) != K_NONE) key(k);
+    // the next page when the cursor is on the last track
+    if (state == ST_OK && is_list() && track_count && cursor + 1 == track_count && more_of[list_cur]
+        && screen == SCR_BROWSE)
+      fetch_list(list_cur, 1);
     if (idle < 0xFFFF) idle++;
     cover_job();
-    if (!(frames() & 15)) poll_player();
+    if (frames() - polled >= 16) { polled = frames(); poll_player(); }   // also after a slow job
     if (vol_shown) vol_shown--;
     if (ft_idle()) {
       dbg_dl = ft_rd16(FT_REG_CMD_DL);

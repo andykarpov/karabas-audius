@@ -102,6 +102,7 @@ static void on_event(uint8_t ev)
     if (IS(js.key[4], "user") && ev == JS_STRING) {
       if (IS(k, "name")) copy(cur.artist, sizeof cur.artist, js.val);
       else if (IS(k, "handle")) copy(cur.handle, sizeof cur.handle, js.val);
+      else if (IS(k, "id")) copy(cur.user_id, sizeof cur.user_id, js.val);
     }
     break;
   case 's':
@@ -141,7 +142,7 @@ static uint8_t want(void)
   }
   if (d == 4) {
     const char *o = js.key[4];
-    if (o[0] == 'u') return IS(k, "name") || IS(k, "handle");
+    if (o[0] == 'u') return IS(k, "name") || IS(k, "handle") || IS(k, "id");
     if (o[0] == 'a' && o[1] == 'r') return IS(k, "150x150") || IS(k, "mirrors");
     if (o[0] == 'a') return IS(k, "stream");
     if (o[0] == 's') return IS(k, "url") ? 2 : IS(k, "mirrors");

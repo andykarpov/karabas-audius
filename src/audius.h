@@ -29,7 +29,8 @@ typedef struct {
   char genre[32];
   char art[128];
   uint8_t art_host[ART_HOSTS];        // net.c: indexes in its host table, 0xFF none
-  uint8_t spare[100];
+  char user_id[16];                   // user.id (/users/{id}/tracks)
+  uint8_t spare[84];
 } track_t;
 
 // the stream of a track (tracks_stream(1), the request of one track: /tracks?id=...): the signed

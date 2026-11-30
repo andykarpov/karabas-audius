@@ -116,8 +116,21 @@ pre-buffer for 320 kbit/s. Watch the app size (1,893,424 B of 0x1F0000).
     by GlobalSign R1; Korochinskiy PR #6); the mirrors help with the older one.
   - Found on the way: the JSON parser took the closing quote of a value that filled its buffer at a
     piece boundary as a byte with no room (the next fields of the track were lost).
-- **Ф6 more of Audius**: search text input, genres, trending by time / genre, a user page by
-  handle, playlists; check which endpoints work without auth (no OAuth in v1).
+- **Ф6 more of Audius** (done, board check 2026-11-30): all without a key on discoveryprovider:
+  `/tracks/trending?time=week|month|allTime[&genre=]`, `/tracks/search?query=` (UTF-8, Cyrillic ok),
+  `/users/{user.id}/tracks`, `offset` for the next pages. Playlists left out (10 trending = 405 KB).
+  - Tabs F1 / F2 / F3: trending (T = period), search (a field: the letters type, Ins = Russian /
+    Latin, Enter = search, Down = the list), genres (51 names of Audius, Enter = its trending). A =
+    the tracks of the artist of the cursor (Esc back). Each view has a title row and 7 rows.
+  - 4 lists kept at once (pages #90-#9F, record = list * 128 + i), the next 20 tracks come when the
+    cursor reaches the end of a list. The player keeps the record of its track and plays on through
+    its list while another is shown; when that list is fetched again the record is copied to page
+    #A0 and plays to its end.
+  - The player is polled by time (it missed its frames while a cover was fetched).
+  - **ZiFi32**: while the stream played, no other connection opened (esp-tls select() timeout, HTTP_GET
+    #B2): the TCP window is 16 segments and the firmware had 16 Wi-Fi dynamic RX buffers, all held by
+    the slowly read stream. 32 buffers (the ESP-IDF default): lists and covers load while it plays
+    (board, ESP log clean). Korochinskiy PR, karabas-go release on the user's go.
 - **Ф7 release 1.0**: board check (Mini G), Audius API terms and brand rules checked, README
   en / ru, karabas-go `software/`.
 

@@ -5,7 +5,11 @@
 #include "bank.h"
 #include "audius.h"
 
-#define TRACKS_MAX  (TRACK_PAGES * 32)
+#define TRACKS_MAX  (TRACK_PAGES * 32)   // a list; track i of list l is record l * TRACKS_MAX + i
+#define L_TREND  0
+#define L_SEARCH 1
+#define L_GENRE  2
+#define L_ARTIST 3
 
 typedef struct {
   uint8_t err;               // ZF_* of the step that failed, 0 = ok
@@ -16,9 +20,14 @@ typedef struct {
 } fetch_t;
 
 extern fetch_t fetch;
-extern uint16_t track_count;
+extern uint8_t list_cur;                 // the list net_fetch fills
+extern uint16_t list_n[LISTS];           // the tracks of each list
+#define track_count (list_n[list_cur])
+#define LIST_REC(l, i) ((uint16_t)(l) * TRACKS_MAX + (i))   // the record of track i of list l
 
-uint8_t net_fetch(const char *url) BANKED;          // ZF_OK or the error (also in fetch)
+// the tracks of url into list list_cur: from the start, or after those it has (more: the next
+// page of a request with offset); ZF_OK or the error (also in fetch)
+uint8_t net_fetch(const char *url, uint8_t more) BANKED;
 // the cover of track i (150x150, big: 480x480) decoded into RAM_G at addr (RGB565): from the cache
 // of JPEGs in pages, else from the hosts of the track; 0 ok, FF no cover, FE too big, FD the FT812
 // did not finish, else ZF_*
@@ -36,5 +45,5 @@ uint8_t net_stream(const char *id) BANKED;
 const char *net_source(uint8_t k) BANKED;
 // what source k gave: 1 sound, 0 it failed (the host table learns it)
 void net_source_result(uint8_t k, uint8_t ok) BANKED;
-// the record of track i in window 3 (maps its page: PAGE3)
+// record r (LIST_REC) in window 3 (maps its page: PAGE3)
 track_t *track_at(uint16_t i);
