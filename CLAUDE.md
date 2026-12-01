@@ -50,7 +50,8 @@ the Korochinskiy firmware shipped in karabas-go `firmware/esp32-s3`). The plan, 
 - Emulator checks with emu-shot (unreal-ng), never on the user display.
 - The ESP firmware: v1.0 / 1.1 run on the shipped one unchanged; 1.2 uses AUDIO_URL_FILE (0x9A,
   HTTP ranges, seek; branch `karabas/http-range` of the Korochinskiy firmware) and falls back to
-  AUDIO_URL without seek when the ESP answers "no such command". Read LENGTH / POS (0x31 / 0x35)
+  AUDIO_URL without seek when the ESP answers "no such command"; 1.3 polls AUDIO_GET_VIS (0x9B, PR #9)
+  for the spectrum and shows none on an older firmware. Read LENGTH / POS (0x31 / 0x35)
   only after 0x9A was taken: an older firmware has other data there.
 - Stream URLs of Audius are signed: resolve them at play time (`/v1/tracks/{id}/stream`).
 - Sibling projects to reuse: `../ftview-wmf` (C / SDCC, FT812 SDK, Z80 test model),
