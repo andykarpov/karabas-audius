@@ -603,44 +603,30 @@ static uint16_t shown_rec(void)
   return is_list() && track_count ? REC(cursor) : 0xFFFF;
 }
 
-// ---- the spectrum: 16 bars of 12 px under the cover, the accent at the top; the bars go into the
-// stencil and one gradient fills them; white caps over them
+// ---- the spectrum: 16 bars of 10 px under the cover in the accent, white caps over them
 #define VIS_X 32
 #define VIS_Y 318
-#define VIS_W 12
+#define VIS_W 10
 #define VIS_STEP 15
 
 static void vis_draw(void)
 {
   uint8_t i;
   int16_t x;
-  ft_c(DL_LINE_WIDTH(8));
+  ft_c(DL_LINE_WIDTH(16));            // 1 px: under a pixel the FT812 draws the rects at half brightness
   color(C_TRACK);
   ft_c(DL_BEGIN(FT_RECTS));
   for (i = 0, x = VIS_X; i < VIS_BANDS; i++, x += VIS_STEP) {
     ft_c(DL_VERTEX2F(x, VIS_Y + VIS_H - 2));
     ft_c(DL_VERTEX2F(x + VIS_W - 1, VIS_Y + VIS_H - 1));
   }
-  ft_c(DL_END());
-  ft_c(DL_SAVE_CONTEXT());
-  ft_c(DL_COLOR_MASK(0, 0, 0, 0));
-  ft_c(DL_STENCIL_OP(FT_INCR, FT_INCR));
-  ft_c(DL_BEGIN(FT_RECTS));
+  color(C_ACCENT);
   for (i = 0, x = VIS_X; i < VIS_BANDS; i++, x += VIS_STEP)
     if (vis.h[i]) {
       ft_c(DL_VERTEX2F(x, VIS_Y + VIS_H - vis.h[i]));
       ft_c(DL_VERTEX2F(x + VIS_W - 1, VIS_Y + VIS_H - 1));
     }
-  ft_c(DL_END());
-  ft_c(DL_COLOR_MASK(1, 1, 1, 1));
-  ft_c(DL_STENCIL_FUNC(FT_EQUAL, 1, 255));
-  ft_c(DL_STENCIL_OP(FT_KEEP, FT_KEEP));
-  ft_c(DL_SCISSOR_XY(VIS_X, VIS_Y));
-  ft_c(DL_SCISSOR_SIZE(VIS_BANDS * VIS_STEP, VIS_H));
-  ft_gradient(VIS_X, VIS_Y + VIS_H, 0x7A2A30UL, VIS_X, VIS_Y, C_ACCENT);
-  ft_c(DL_RESTORE_CONTEXT());
   color(C_TEXT);
-  ft_c(DL_BEGIN(FT_RECTS));
   for (i = 0, x = VIS_X; i < VIS_BANDS; i++, x += VIS_STEP)
     if (vis.cap[i] > vis.h[i] + 1) {
       ft_c(DL_VERTEX2F(x, VIS_Y + VIS_H - vis.cap[i]));
