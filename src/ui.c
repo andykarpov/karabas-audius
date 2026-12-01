@@ -26,6 +26,7 @@
 #include "config.h"
 #include "font.h"
 #include "cp.h"
+#include "vis.h"
 #include "seek.h"
 #include "ui.h"
 
@@ -101,6 +102,11 @@ static uint8_t seek_wait;             // frames until it is sent (the keys gathe
 static uint8_t seeking, seek_tries;   // sent, the sound is not there yet; tries of a refused one
 #define SEEK_DELAY 20
 static uint8_t volume = 0;            // attenuation in 0.5 dB steps (0 = full)
+// the spectrum under the cover (AUDIO_GET_VIS of the ESP, Korochinskiy PR #9)
+static vis_t vis;
+static uint8_t vis_raw[20];
+static uint8_t vis_none;              // the firmware has no AUDIO_GET_VIS: no analyzer
+static uint8_t vis_live;              // levels came for this track
 static uint16_t vol_shown;            // frames to show the volume
 static uint16_t idle;                 // frames since the cursor moved
 static zf_info_t esp;
@@ -597,6 +603,53 @@ static uint16_t shown_rec(void)
   return is_list() && track_count ? REC(cursor) : 0xFFFF;
 }
 
+// ---- the spectrum: 16 bars of 10 px under the cover in the accent, white caps over them
+#define VIS_X 32
+#define VIS_Y 318
+#define VIS_W 10
+#define VIS_STEP 15
+
+static void vis_draw(void)
+{
+  uint8_t i;
+  int16_t x;
+  ft_c(DL_LINE_WIDTH(16));            // 1 px: under a pixel the FT812 draws the rects at half brightness
+  color(C_TRACK);
+  ft_c(DL_BEGIN(FT_RECTS));
+  for (i = 0, x = VIS_X; i < VIS_BANDS; i++, x += VIS_STEP) {
+    ft_c(DL_VERTEX2F(x, VIS_Y + VIS_H - 2));
+    ft_c(DL_VERTEX2F(x + VIS_W - 1, VIS_Y + VIS_H - 1));
+  }
+  color(C_ACCENT);
+  for (i = 0, x = VIS_X; i < VIS_BANDS; i++, x += VIS_STEP)
+    if (vis.h[i]) {
+      ft_c(DL_VERTEX2F(x, VIS_Y + VIS_H - vis.h[i]));
+      ft_c(DL_VERTEX2F(x + VIS_W - 1, VIS_Y + VIS_H - 1));
+    }
+  color(C_TEXT);
+  for (i = 0, x = VIS_X; i < VIS_BANDS; i++, x += VIS_STEP)
+    if (vis.cap[i] > vis.h[i] + 1) {
+      ft_c(DL_VERTEX2F(x, VIS_Y + VIS_H - vis.cap[i]));
+      ft_c(DL_VERTEX2F(x + VIS_W - 1, VIS_Y + VIS_H - vis.cap[i] + 1));
+    }
+  ft_c(DL_END());
+}
+
+// once a frame: the levels while the playing screen shows the track that plays
+static void vis_job(void)
+{
+  if (screen != SCR_PLAYING || prec == 0xFFFF || shown_rec() != prec || pstate != P_PLAY || vis_none) {
+    if (vis_live) { vis_live = 0; vis_clear(&vis); }
+    return;
+  }
+  if (zf_audio_vis(vis_raw) != ZF_OK) {
+    if (zf_last_status() == ZF_ERR_INV_COMMAND) vis_none = 1;
+    return;
+  }
+  vis_live = 1;
+  vis_step(&vis, vis_raw);
+}
+
 static void playing_screen(void)
 {
   track_t *t;
@@ -608,6 +661,7 @@ static void playing_screen(void)
   header();
   if (r == 0xFFFF) { player_bar(); end(); return; }
   cover(32, 66, 240, big_here(r), BIG_ADDR, 480);
+  if (me && vis_live) vis_draw();
   track_strings(r);
   font_wrap2(FONT_L, t1, W - 24 - x, line, t3, sizeof t3);
   y = 66;
@@ -1121,6 +1175,7 @@ void ui_main(void) BANKED
     cover_job();
     if (frames() - polled >= 16) { polled = frames(); poll_player(); }   // also after a slow job
     if (vol_shown) vol_shown--;
+    vis_job();
     if (ft_idle()) {
       dbg_dl = ft_rd16(FT_REG_CMD_DL);
       if (dbg_dl > dbg_dl_max) dbg_dl_max = dbg_dl;

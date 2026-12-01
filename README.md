@@ -11,7 +11,8 @@ What it does:
 - shows trending tracks for the week, the month or all time, also by genre;
 - searches tracks (Latin and Cyrillic);
 - shows an artist's tracks;
-- streams a track, with pause, volume and next / previous.
+- streams a track, with pause, volume and next / previous;
+- shows a spectrum analyzer of the sound under the cover.
 
 Not affiliated with or endorsed by Audius. Licence: MIT.
 
@@ -26,7 +27,8 @@ Not affiliated with or endorsed by Audius. Licence: MIT.
   - nothing loads while a track plays.
 
   Seek (Left / Right) needs the build with `AUDIO_URL_FILE` (the third build of 2026-11-30 or newer);
-  with an older one the tracks play as before and the seek buttons are grey.
+  with an older one the tracks play as before and the seek buttons are grey. The spectrum analyzer
+  needs the build of 2026-12-02 or newer (`AUDIO_GET_VIS`); with an older one there is no analyzer.
 - **Wi-Fi:** the app joins the network of `/zifi/gopher.ini` on SD card #1 or #2: section `[zifi32]`,
   keys `ssid=` and `password=`. The Gopher browser of karabas-go writes this file (F9 there). Without
   it, the app reads `/zifi/ZIFI.INI` of the ESP8266 ZiFi.
@@ -74,6 +76,8 @@ Commands also work in the Russian layout (the same keys).
   - The app remembers which hosts work.
   - Covers are kept in RAM for the session only, and are gone when the app ends.
 - **Sound.** The ESP plays the MP3 stream of the track, about 30 s after Enter on a slow network.
+- **Spectrum.** 16 bars from 40 Hz to 16 kHz (-48 .. 0 dB) under the cover, with caps that stay half
+  a second. The ESP analyses its whole sound before the volume and gives the levels once a frame.
 
 ## Audius terms
 

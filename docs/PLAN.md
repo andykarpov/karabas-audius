@@ -174,6 +174,14 @@ Watch the app size (1,893,424 B of 0x1F0000).
     without its signature, 401 three times, #C2. Fixed in the ESP (the Location of the last redirect
     is kept; 401 as 403), the host test now drops the query as the IDF does.
 
+- **Ф9 spectrum, 1.3.0** (branch f9-vis; ESP PR Korochinskiy #9, `AUDIO_GET_VIS` 0x9B, karabas-go
+  firmware of 2026-12-02): 16 bars of 10 px (step 15) under the cover, 72 px = -48 .. 0 dB, solid
+  accent, white caps held 30 frames; polled once a frame only while the playing screen shows the
+  track that plays (the ESP stops its analysis 1 s after the last poll); an older firmware: none.
+  Levels logic `src/vis.c` (host test). The user dropped the gradient (stencil + CMD_GRADIENT) for
+  solid bars. Board: rects with LINE_WIDTH under 1 px are drawn at half brightness by the FT812 (the
+  bars were dull): 1 px for them; the other thin rects of the UI stay as approved.
+
 ## Open
 
 - 320 kbit/s on a weak Wi-Fi (the bench radio dipped to 5..8 KB/s, 40 KB/s needed; HTTP_GET ran at
