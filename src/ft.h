@@ -60,6 +60,14 @@ enum { FT_640X480_60, FT_800X600_60 };
 #define DL_SCISSOR_XY(x,y)        (0x1B000000UL | ((uint32_t)((x) & 0x7FF) << 11) | ((y) & 0x7FF))
 #define DL_SCISSOR_SIZE(w,h)      (0x1C000000UL | ((uint32_t)((w) & 0xFFF) << 12) | ((h) & 0xFFF))
 #define DL_MACRO(m)               (0x25000000UL | (m))
+#define DL_STENCIL_FUNC(f,r,m)    (0x0A000000UL | ((uint32_t)(f) << 16) | ((uint16_t)(r) << 8) | (m))
+#define DL_STENCIL_OP(sf,sp)      (0x0C000000UL | ((sf) << 3) | (sp))
+#define DL_COLOR_MASK(r,g,b,a)    (0x20000000UL | ((r) << 3) | ((g) << 2) | ((b) << 1) | (a))
+#define DL_SAVE_CONTEXT()         0x22000000UL
+#define DL_RESTORE_CONTEXT()      0x23000000UL
+#define FT_EQUAL                  5      // STENCIL_FUNC
+#define FT_KEEP                   1      // STENCIL_OP
+#define FT_INCR                   3
 #define DL_BITMAP_HANDLE(h)       (0x05000000UL | (h))
 #define DL_BITMAP_TRANSFORM_A(a)  (0x15000000UL | ((uint32_t)(a) & 0x1FFFF))
 #define DL_BITMAP_TRANSFORM_E(e)  (0x19000000UL | ((uint32_t)(e) & 0x1FFFF))

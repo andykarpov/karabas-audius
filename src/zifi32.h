@@ -47,6 +47,10 @@ uint8_t zf_audio_url(const char *url) BANKED;        // AUDIO_URL: the ESP reads
 uint8_t zf_audio_url_file(const char *url) BANKED;
 uint8_t zf_audio_seek(uint32_t offset) BANKED;       // AUDIO_FLUSH: on from that byte of the file
 uint8_t zf_audio_state(zf_audio_t *a) BANKED;
+// AUDIO_GET_VIS: 20 bytes (16 band levels, peak L, R, flags, seq; 0.5 dB steps, 120 = 0 dB);
+// ZF_ERROR with zf_last_status() == ZF_ERR_INV_COMMAND: an older firmware. The first call
+// switches the analysis of the ESP on, it stops 1 s after the last.
+uint8_t zf_audio_vis(uint8_t *lv) BANKED;
 void zf_audio_stop(void) BANKED;
 uint8_t zf_audio_pause(uint8_t on) BANKED;            // 1 pause, 0 on
 uint8_t zf_audio_volume(uint8_t att) BANKED;         // attenuation, 0.5 dB steps, #FE silence

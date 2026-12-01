@@ -45,6 +45,7 @@
 #define CMD_AUDIO_STATE  0x97
 #define CMD_AUDIO_URL    0x98
 #define CMD_AUDIO_URL_FILE 0x9A
+#define CMD_AUDIO_VIS    0x9B   // the spectrum (Korochinskiy PR #9): 16 bands, peaks L / R, flags, seq at R_AUDIO_STATE
 #define R_AUDIO_FORMAT   0x02
 #define R_AUDIO_STATE    0x10
 #define CMD_DELETE_OBJ   0xE3
@@ -271,6 +272,14 @@ uint8_t zf_audio_state(zf_audio_t *a) BANKED
   uint8_t s;
   if ((s = run(CMD_AUDIO_STATE, 50))) return s;
   rd(R_AUDIO_STATE, (uint8_t *)a, sizeof(zf_audio_t));
+  return ZF_OK;
+}
+
+uint8_t zf_audio_vis(uint8_t *lv) BANKED
+{
+  uint8_t s;
+  if ((s = run(CMD_AUDIO_VIS, 50))) return s;
+  rd(R_AUDIO_STATE, lv, 20);
   return ZF_OK;
 }
 
