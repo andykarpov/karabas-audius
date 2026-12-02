@@ -38,6 +38,10 @@ the Korochinskiy firmware shipped in karabas-go `firmware/esp32-s3`). The plan, 
   `res/font*.bin` (`make fonts`), code page `tools/codepage.py`. Multi-word coprocessor commands
   start with `ft_cmd` (never sent in parts). unreal-ng faults on custom-font CMD_TEXT; the real
   FT812 does not. A constant string of bank 1 must be copied to RAM before a bank 2 call.
+- Speed: text costs the Z80 ~0.3 ms a character (SDCC); never build words with uint32_t shifts
+  (`ft_c2`, `ft_v2f`, `ft_cstr` work by halves / bytes). Parts that rarely change go through
+  `dlc_begin` / `dlc_end` of ui.c (drawn once, kept in RAM_G at 0xE0000, CMD_APPEND); their key
+  must cover everything they show. The playing screen runs at ~29 draws a second.
 - Covers: only the 480x480 of the track played (`cover_job`), on the playing screen and in the panel;
   the list rows have none (a fetch blocked the keys for seconds). The thumbnail cache of net.c is unused.
 - Long waits call `ft_busy()` (the spinner, REG_MACRO_0/1).

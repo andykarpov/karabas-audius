@@ -36,6 +36,7 @@
 #define BIG_ADDR   0x00000UL      // 480x480 RGB565 (460800 bytes)
 #define FONT_ADDR  0x90000UL      // the fonts (res/font*.bin, about 300 KB)
 #define FONT14_ADDR 0x70800UL     // res/font14.bin (40 KB) after the cover
+#define DLC_ADDR   0xE0000UL      // the parts of display lists kept (dlc_begin), DLC_SIZE each, after the fonts
 #define PG_FONT16  0x80           // their SPG pages (Makefile)
 #define PG_FONT20  0x84
 #define PG_FONT28  0x89
@@ -107,6 +108,7 @@ static vis_t vis;
 static uint8_t vis_raw[20];
 static uint8_t vis_none;              // the firmware has no AUDIO_GET_VIS: no analyzer
 static uint8_t vis_live;              // levels came for this track
+static uint32_t vis_f;                // the FT frame of the last vis_step
 static uint16_t vol_shown;            // frames to show the volume
 static uint16_t idle;                 // frames since the cursor moved
 static zf_info_t esp;
@@ -131,8 +133,8 @@ static void rect(int16_t x0, int16_t y0, int16_t x1, int16_t y1, uint8_t r, uint
   color(rgb);
   ft_c(DL_LINE_WIDTH(r ? r * 16 : 8));
   ft_c(DL_BEGIN(FT_RECTS));
-  ft_c(DL_VERTEX2F(x0 + r, y0 + r));
-  ft_c(DL_VERTEX2F(x1 - r, y1 - r));
+  ft_v2f(x0 + r, y0 + r);
+  ft_v2f(x1 - r, y1 - r);
   ft_c(DL_END());
 }
 
@@ -153,9 +155,9 @@ static void tri(int16_t x, int16_t y, uint8_t w, uint8_t h, uint8_t dir)
   ft_c(DL_SCISSOR_XY(x, y));
   ft_c(DL_SCISSOR_SIZE(w, h));
   ft_c(DL_BEGIN(dir ? FT_EDGE_STRIP_L : FT_EDGE_STRIP_R));
-  ft_c(DL_VERTEX2F(dir ? x : x + w, y));
-  ft_c(DL_VERTEX2F(dir ? x + w : x, y + h / 2));
-  ft_c(DL_VERTEX2F(dir ? x : x + w, y + h));
+  ft_v2f(dir ? x : x + w, y);
+  ft_v2f(dir ? x + w : x, y + h / 2);
+  ft_v2f(dir ? x : x + w, y + h);
   ft_c(DL_END());
   ft_c(DL_SCISSOR_XY(0, 0));
   ft_c(DL_SCISSOR_SIZE(2048, 2048));
@@ -167,7 +169,7 @@ static void dot(int16_t x, int16_t y, uint8_t r, uint32_t rgb)
   color(rgb);
   ft_c(DL_POINT_SIZE(r * 16));
   ft_c(DL_BEGIN(FT_POINTS));
-  ft_c(DL_VERTEX2F(x, y));
+  ft_v2f(x, y);
   ft_c(DL_END());
 }
 
@@ -227,7 +229,7 @@ static void bitmap(uint32_t addr, uint16_t src, int16_t x, int16_t y, uint16_t s
     ft_c(DL_BITMAP_TRANSFORM_E(a));
   } else ft_c(DL_BITMAP_SIZE(0, 0, 0, size, size));
   ft_c(DL_BEGIN(FT_BITMAPS));
-  ft_c(DL_VERTEX2F(x, y));
+  ft_v2f(x, y);
   ft_c(DL_END());
   if (src != size) { ft_c(DL_BITMAP_TRANSFORM_A(256)); ft_c(DL_BITMAP_TRANSFORM_E(256)); }
 }
@@ -310,11 +312,62 @@ static const char *const period_ru[3] = { "за неделю", "за месяц"
 static uint8_t is_list(void) { return view != V_GENRES; }
 #define REC(i) LIST_REC(list_cur, (i))
 
+// ---- parts of the display list kept in RAM_G: a part that does not change is drawn once (its
+// text costs the Z80 about 0.3 ms a character), copied from RAM_DL by the coprocessor and then
+// appended (CMD_APPEND) while its key stays the same
+#define DLC_N     5
+#define DLC_SIZE  0x1000
+enum { DLC_HEADER, DLC_TRACK, DLC_CONTROLS, DLC_BOTTOM, DLC_VIS };
+static uint16_t dlc_key[DLC_N], dlc_len[DLC_N], dlc_start;
+static uint8_t dlc_faults;
+static uint16_t hk;
+
+static void hk_b(uint8_t b) { hk = ((hk << 1) | (hk >> 15)) ^ b; }
+static void hk_w(uint16_t w) { hk_b((uint8_t)w); hk_b(w >> 8); }
+static void hk_s(const char *s, uint8_t n) { while (n-- && *s) hk_b((uint8_t)*s++); }
+
+static uint16_t dlc_wait(void)    // REG_CMD_DL once the coprocessor has run what was sent
+{
+  uint16_t i;
+  ft_flush();
+  for (i = 0; i < 20000 && !ft_idle(); i++) ;
+  return ft_rd16(FT_REG_CMD_DL);
+}
+
+// 1: draw the part now (between dlc_begin and dlc_end); 0: it was appended
+static uint8_t dlc_begin(uint8_t i, uint16_t key)
+{
+  if (dlc_len[i] && dlc_key[i] == key) {
+    ft_cmd(CMD_APPEND);
+    ft_c(DLC_ADDR + (uint32_t)i * DLC_SIZE);
+    ft_c(dlc_len[i]);
+    return 0;
+  }
+  dlc_len[i] = 0;
+  dlc_key[i] = key;
+  dlc_start = dlc_wait();
+  dlc_faults = ft_faults;
+  return 1;
+}
+
+static void dlc_end(uint8_t i)
+{
+  uint16_t n = dlc_wait() - dlc_start;
+  if (!n || n > DLC_SIZE || ft_faults != dlc_faults) return;
+  ft_cmd(CMD_MEMCPY);
+  ft_c(DLC_ADDR + (uint32_t)i * DLC_SIZE);
+  ft_c(FT_RAM_DL + dlc_start);
+  ft_c(n);
+  dlc_len[i] = n;
+}
+
 static void header(void)
 {
   static const char *const tabs[3] = { "Тренды", "Поиск", "Жанры" };
   uint8_t i;
   int16_t x = 120, w;
+  hk = 0; hk_b(tab); hk_b(state); hk_s(wcfg.ssid, 40);
+  if (!dlc_begin(DLC_HEADER, hk)) return;
   text(FONT_S, 18, 7, 0, C_TEXT, "audius");          // twice, a pixel apart: bold
   text(FONT_S, 19, 7, 0, C_TEXT, "audius");
   for (i = 0; i < 3; i++) {
@@ -327,13 +380,14 @@ static void header(void)
   color(state == ST_NOWIFI || state == ST_NOESP || state == ST_NOJOIN ? C_BAD : C_OK);
   ft_c(DL_POINT_SIZE(4 * 16));
   ft_c(DL_BEGIN(FT_POINTS));
-  ft_c(DL_VERTEX2F(W - 18, 22));
+  ft_v2f(W - 18, 22);
   ft_c(DL_END());
   if (wcfg.ssid[0]) {
     cp_from_utf8(t3, wcfg.ssid, 40);
     text(FONT_XS, W - 28, 13, OPT_RIGHTX, C_DIM, font_fit(FONT_XS, t3, 100, line, sizeof line));
   }
   rect(0, 44, W, 45, 0, C_PANEL);
+  dlc_end(DLC_HEADER);
 }
 
 // a message: two lines and an optional spinner, centred at cx
@@ -613,24 +667,27 @@ static void vis_draw(void)
 {
   uint8_t i;
   int16_t x;
-  ft_c(DL_LINE_WIDTH(16));            // 1 px: under a pixel the FT812 draws the rects at half brightness
-  color(C_TRACK);
-  ft_c(DL_BEGIN(FT_RECTS));
-  for (i = 0, x = VIS_X; i < VIS_BANDS; i++, x += VIS_STEP) {
-    ft_c(DL_VERTEX2F(x, VIS_Y + VIS_H - 2));
-    ft_c(DL_VERTEX2F(x + VIS_W - 1, VIS_Y + VIS_H - 1));
+  if (dlc_begin(DLC_VIS, 0)) {        // the base lines
+    ft_c(DL_LINE_WIDTH(16));          // 1 px: under a pixel the FT812 draws the rects at half brightness
+    color(C_TRACK);
+    ft_c(DL_BEGIN(FT_RECTS));
+    for (i = 0, x = VIS_X; i < VIS_BANDS; i++, x += VIS_STEP) {
+      ft_v2f(x, VIS_Y + VIS_H - 2);
+      ft_v2f(x + VIS_W - 1, VIS_Y + VIS_H - 1);
+    }
+    dlc_end(DLC_VIS);
   }
   color(C_ACCENT);
   for (i = 0, x = VIS_X; i < VIS_BANDS; i++, x += VIS_STEP)
     if (vis.h[i]) {
-      ft_c(DL_VERTEX2F(x, VIS_Y + VIS_H - vis.h[i]));
-      ft_c(DL_VERTEX2F(x + VIS_W - 1, VIS_Y + VIS_H - 1));
+      ft_v2f(x, VIS_Y + VIS_H - vis.h[i]);
+      ft_v2f(x + VIS_W - 1, VIS_Y + VIS_H - 1);
     }
   color(C_TEXT);
   for (i = 0, x = VIS_X; i < VIS_BANDS; i++, x += VIS_STEP)
     if (vis.cap[i] > vis.h[i] + 1) {
-      ft_c(DL_VERTEX2F(x, VIS_Y + VIS_H - vis.cap[i]));
-      ft_c(DL_VERTEX2F(x + VIS_W - 1, VIS_Y + VIS_H - vis.cap[i] + 1));
+      ft_v2f(x, VIS_Y + VIS_H - vis.cap[i]);
+      ft_v2f(x + VIS_W - 1, VIS_Y + VIS_H - vis.cap[i] + 1);
     }
   ft_c(DL_END());
 }
@@ -638,6 +695,7 @@ static void vis_draw(void)
 // once a frame: the levels while the playing screen shows the track that plays
 static void vis_job(void)
 {
+  uint8_t n;
   if (screen != SCR_PLAYING || prec == 0xFFFF || shown_rec() != prec || pstate != P_PLAY || vis_none) {
     if (vis_live) { vis_live = 0; vis_clear(&vis); }
     return;
@@ -646,8 +704,12 @@ static void vis_job(void)
     if (zf_last_status() == ZF_ERR_INV_COMMAND) vis_none = 1;
     return;
   }
+  // a step a frame (60 Hz) whatever the time a pass of the main loop takes
+  n = (uint8_t)(frames() - vis_f);
+  vis_f += n;
+  if (!vis_live || n > 8) n = 1;
   vis_live = 1;
-  vis_step(&vis, vis_raw);
+  while (n--) vis_step(&vis, vis_raw);
 }
 
 static void playing_screen(void)
@@ -662,24 +724,33 @@ static void playing_screen(void)
   if (r == 0xFFFF) { player_bar(); end(); return; }
   cover(32, 66, 240, big_here(r), BIG_ADDR, 480);
   if (me && vis_live) vis_draw();
-  track_strings(r);
-  font_wrap2(FONT_L, t1, W - 24 - x, line, t3, sizeof t3);
-  y = 66;
-  text(FONT_L, x, y, 0, C_TEXT, line);
-  if (t3[0]) { y += 36; text(FONT_L, x, y, 0, C_TEXT, t3); }
-  y += 46;
-  text(FONT_S, x, y, 0, C_ACCENT, font_fit(FONT_S, t2, W - 24 - x, line, sizeof line));
+  // the title, the artist, the genre and plays, the length
   t = track_at(r);
-  y += 30;
-  p = line;
-  if (t->genre[0]) {
-    cp_from_utf8(t3, t->genre, 30);
-    p = fmt_str(p, t3);
-    p = fmt_str(p, "  ·  ");
+  hk = r; hk_s(t->id, sizeof t->id); hk_w(t->duration); hk_w((uint16_t)t->plays); hk_w(t->plays >> 16);
+  if (dlc_begin(DLC_TRACK, hk)) {
+    track_strings(r);
+    font_wrap2(FONT_L, t1, W - 24 - x, line, t3, sizeof t3);
+    y = 66;
+    text(FONT_L, x, y, 0, C_TEXT, line);
+    if (t3[0]) { y += 36; text(FONT_L, x, y, 0, C_TEXT, t3); }
+    y += 46;
+    text(FONT_S, x, y, 0, C_ACCENT, font_fit(FONT_S, t2, W - 24 - x, line, sizeof line));
+    t = track_at(r);
+    y += 30;
+    p = line;
+    if (t->genre[0]) {
+      cp_from_utf8(t3, t->genre, 30);
+      p = fmt_str(p, t3);
+      p = fmt_str(p, "  ·  ");
+    }
+    p = fmt_u32(p, t->plays);
+    fmt_str(p, " прослушиваний");
+    text(FONT_XS, x, y, 0, C_DIM, font_fit(FONT_XS, line, W - 24 - x, t3, sizeof t3));
+    t = track_at(r);
+    fmt_mss(line, t->duration);
+    text(FONT_XS, W - 24, 266, OPT_RIGHTX, C_DIM, line);
+    dlc_end(DLC_TRACK);
   }
-  p = fmt_u32(p, t->plays);
-  fmt_str(p, " прослушиваний");
-  text(FONT_XS, x, y, 0, C_DIM, font_fit(FONT_XS, line, W - 24 - x, t3, sizeof t3));
   // the progress
   t = track_at(r);
   bar(x, 254, W - 24, 6, me ? elapsed() : 0, t->duration, C_ACCENT);
@@ -688,23 +759,23 @@ static void playing_screen(void)
     if (me) time_text(line); else fmt_mss(line, 0);
     text(FONT_XS, x, 266, 0, C_DIM, line);
   }
-  t = track_at(r);
-  fmt_mss(line, t->duration);
-  text(FONT_XS, W - 24, 266, OPT_RIGHTX, C_DIM, line);
   // the controls: the track before, 10 s back, play / pause, 10 s on, the track after
-  skip_icon(x + 19, 318, 22, 0);
   pi = me && can_seek();
-  seek_icon(x + 94, 320, 18, 0, pi ? C_TEXT : C_TRACK);
-  text(FONT_XS, x + 94, 344, OPT_CENTERX, pi ? C_DIM : C_TRACK, "10 с");
-  color(C_ACCENT);
-  ft_c(DL_POINT_SIZE(30 * 16));
-  ft_c(DL_BEGIN(FT_POINTS));
-  ft_c(DL_VERTEX2F(x + 158, 329));
-  ft_c(DL_END());
-  play_icon(x + 146, 317, 24, me && !paused);
-  seek_icon(x + 222, 320, 18, 1, pi ? C_TEXT : C_TRACK);
-  text(FONT_XS, x + 222, 344, OPT_CENTERX, pi ? C_DIM : C_TRACK, "10 с");
-  skip_icon(x + 275, 318, 22, 1);
+  if (dlc_begin(DLC_CONTROLS, (me && !paused) | pi << 1)) {
+    skip_icon(x + 19, 318, 22, 0);
+    seek_icon(x + 94, 320, 18, 0, pi ? C_TEXT : C_TRACK);
+    text(FONT_XS, x + 94, 344, OPT_CENTERX, pi ? C_DIM : C_TRACK, "10 с");
+    color(C_ACCENT);
+    ft_c(DL_POINT_SIZE(30 * 16));
+    ft_c(DL_BEGIN(FT_POINTS));
+    ft_v2f(x + 158, 329);
+    ft_c(DL_END());
+    play_icon(x + 146, 317, 24, me && !paused);
+    seek_icon(x + 222, 320, 18, 1, pi ? C_TEXT : C_TRACK);
+    text(FONT_XS, x + 222, 344, OPT_CENTERX, pi ? C_DIM : C_TRACK, "10 с");
+    skip_icon(x + 275, 318, 22, 1);
+    dlc_end(DLC_CONTROLS);
+  }
   if (vol_shown) {
     if (volume) {
       p = fmt_str(line, "Громкость –");
@@ -713,20 +784,25 @@ static void playing_screen(void)
     } else fmt_str(line, "Громкость: полная");
     text(FONT_XS, x + 158, 366, OPT_CENTERX, C_DIM, line);
   }
-  // what is next in the list of the track
+  // what is next in the list of the track, the keys
   pi = r % TRACKS_MAX;
-  if (IN_LIST(r) && pi + 1 < list_n[r / TRACKS_MAX]) {
-    track_strings(r + 1);
-    p = fmt_str(line, "Далее: ");
-    font_fit(FONT_XS, t2, 140, t3, sizeof t3);
-    p = fmt_str(p, t3);
-    p = fmt_str(p, " — ");
-    font_fit(FONT_XS, t1, W - 24 - x - font_width(FONT_XS, line), p, (uint8_t)(sizeof line - (p - line)));
-    text(FONT_XS, x, 392, 0, C_DIM, line);
+  hk = 0;
+  if (IN_LIST(r) && pi + 1 < list_n[r / TRACKS_MAX]) { t = track_at(r + 1); hk = r + 1; hk_s(t->id, sizeof t->id); }
+  if (dlc_begin(DLC_BOTTOM, hk)) {
+    if (IN_LIST(r) && pi + 1 < list_n[r / TRACKS_MAX]) {
+      track_strings(r + 1);
+      p = fmt_str(line, "Далее: ");
+      font_fit(FONT_XS, t2, 140, t3, sizeof t3);
+      p = fmt_str(p, t3);
+      p = fmt_str(p, " — ");
+      font_fit(FONT_XS, t1, W - 24 - x - font_width(FONT_XS, line), p, (uint8_t)(sizeof line - (p - line)));
+      text(FONT_XS, x, 392, 0, C_DIM, line);
+    }
+    rect(0, BAR_Y, W, H, 0, C_BAR);
+    text(FONT_XS, 18, BAR_Y + 5, 0, C_DIM, "Влево / вправо — 10 с   Shift — минута   Home — в начало   Пробел — пауза");
+    text(FONT_XS, 18, BAR_Y + 25, 0, C_DIM, "Ctrl + влево / вправо — трек   Tab — список   S — стоп   +/– — звук");
+    dlc_end(DLC_BOTTOM);
   }
-  rect(0, BAR_Y, W, H, 0, C_BAR);
-  text(FONT_XS, 18, BAR_Y + 5, 0, C_DIM, "Влево / вправо — 10 с   Shift — минута   Home — в начало   Пробел — пауза");
-  text(FONT_XS, 18, BAR_Y + 25, 0, C_DIM, "Ctrl + влево / вправо — трек   Tab — список   S — стоп   +/– — звук");
   end();
 }
 

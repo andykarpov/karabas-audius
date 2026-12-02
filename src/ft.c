@@ -216,17 +216,11 @@ uint8_t ft_idle(void)
   return rp == cmd_wp;
 }
 
+static uint8_t *ft_slot(void);
+
 void ft_c(uint32_t w)
 {
-  if (cl_n == CL_WORDS) {
-    if (cl_mark && send(cl_mark)) {   // send the whole commands, keep the one being added
-      cl_n -= cl_mark;
-      memmove(cl, cl + cl_mark, cl_n * 4);
-      cl_mark = 0;
-    } else ft_flush();             // one command longer than the list (image data): in parts;
-                                   // or a fault: all dropped
-  }
-  cl[cl_n++] = w;
+  *(uint32_t *)ft_slot() = w;
 }
 
 void ft_cmd(uint32_t w)
@@ -236,23 +230,46 @@ void ft_cmd(uint32_t w)
   cl[cl_n++] = w;
 }
 
+// the words are built in place, by bytes and halves: a shift of a uint32_t is a slow loop in SDCC
+static uint8_t *ft_slot(void)
+{
+  if (cl_n == CL_WORDS) {
+    if (cl_mark && send(cl_mark)) {
+      cl_n -= cl_mark;
+      memmove(cl, cl + cl_mark, cl_n * 4);
+      cl_mark = 0;
+    } else ft_flush();
+  }
+  return (uint8_t *)&cl[cl_n++];
+}
+
 void ft_c2(uint16_t lo, uint16_t hi)
 {
-  ft_c(((uint32_t)hi << 16) | lo);
+  uint16_t *w = (uint16_t *)ft_slot();
+  w[0] = lo;
+  w[1] = hi;
+}
+
+// VERTEX2F: 01 x (15 bits) y (15 bits)
+void ft_v2f(int16_t x, int16_t y)
+{
+  uint16_t *w = (uint16_t *)ft_slot();
+  w[0] = (x & 1 ? 0x8000 : 0) | ((uint16_t)y & 0x7FFF);    // no shift by 15: a loop in SDCC
+  w[1] = 0x4000 | (((uint16_t)x & 0x7FFF) >> 1);
 }
 
 void ft_cstr(const char *s)
 {
-  uint32_t w;
-  uint8_t i;
+  uint8_t *w, i;
   for (;;) {
-    w = 0;
+    w = ft_slot();
     for (i = 0; i < 4; i++) {
-      w |= (uint32_t)(uint8_t)*s << (8 * i);
-      if (!*s) { ft_c(w); return; }
+      if (!(w[i] = (uint8_t)*s)) {
+        while (++i < 4) w[i] = 0;
+        return;
+      }
       s++;
     }
-    ft_c(w);
   }
 }
 
