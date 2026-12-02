@@ -24,6 +24,11 @@ static const ft_mode_t modes[] = {
 uint16_t ft_w, ft_h;
 uint8_t ft_tries;                  // clock starts that missed the clock of the mode (3: all)
 static uint16_t cmd_wp;            // REG_CMD_WRITE as we last wrote it
+// A healthy coprocessor always advances REG_CMD_READ while it has work.  A malformed streaming
+// command (notably a truncated JPEG) can leave it waiting for bytes without reporting #FFF.
+// Two seconds is far above the measured frame/JPEG time, but still makes that state recoverable.
+#define CMD_STALL_TICKS 100
+static uint16_t idle_rp, idle_t;
 static void recover(void);
 #include <string.h>
 
@@ -173,11 +178,13 @@ static uint16_t cl_mark;           // where the command being added starts (ft_c
 static uint8_t send(uint16_t words)
 {
   uint8_t *p = (uint8_t *)cl;
-  uint16_t n = words * 4, k, rp;
+  uint16_t n = words * 4, k, rp, last = 0xFFFF, t = ticks;
   if (!n) return 1;
   do {
     rp = ft_rd16(FT_REG_CMD_READ);
-    if (rp == 0xFFF) { recover(); return 0; }
+    if (rp == 0xFFF || rp > 4095 || (rp & 3)) { recover(); return 0; }
+    if (rp != last) { last = rp; t = ticks; }
+    else if ((uint16_t)(ticks - t) > CMD_STALL_TICKS) { recover(); return 0; }
   } while (4092 - ((cmd_wp - rp) & 4095) < n);
   k = 4096 - cmd_wp;
   if (k > n) k = n;
@@ -206,14 +213,19 @@ static void recover(void)
   ft_wr16(FT_REG_CMD_DL, 0);
   ft_wr8(FT_REG_CPURESET, 0);
   cmd_wp = 0;
+  idle_rp = 0;
+  idle_t = ticks;
   ft_faults++;
 }
 
 uint8_t ft_idle(void)
 {
   uint16_t rp = ft_rd16(FT_REG_CMD_READ);
-  if (rp == 0xFFF) { recover(); return 1; }
-  return rp == cmd_wp;
+  if (rp == 0xFFF || rp > 4095 || (rp & 3)) { recover(); return 1; }
+  if (rp == cmd_wp) { idle_rp = rp; idle_t = ticks; return 1; }
+  if (rp != idle_rp) { idle_rp = rp; idle_t = ticks; }
+  else if ((uint16_t)(ticks - idle_t) > CMD_STALL_TICKS) { recover(); return 1; }
+  return 0;
 }
 
 static uint8_t *ft_slot(void);

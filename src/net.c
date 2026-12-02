@@ -209,7 +209,7 @@ static uint8_t loadimage(uint8_t pg, uint16_t off0, uint32_t size, uint32_t addr
 {
   uint32_t left = size;
   uint16_t n, k;
-  uint8_t *p;
+  uint8_t *p, faults = ft_faults;
   ft_c(CMD_DLSTART);
   ft_cmd(CMD_LOADIMAGE);
   ft_c(addr);
@@ -225,9 +225,11 @@ static uint8_t loadimage(uint8_t pg, uint16_t off0, uint32_t size, uint32_t addr
     off0 = 0;
   }
   ft_flush();
-  for (k = 0; k < 60000 && !ft_idle(); k++)
+  // ft_idle also watches for a non-#FFF stall (a decoder waiting forever for more JPEG data) and
+  // resets the command FIFO.  Do not report that recovery as a successfully decoded cover.
+  while (!ft_idle())
     ;
-  return ft_idle() ? 0 : 0xFD;
+  return ft_faults == faults ? 0 : 0xFD;
 }
 
 static uint8_t from_slot(uint8_t s, uint32_t addr)
