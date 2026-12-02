@@ -251,6 +251,7 @@ static uint8_t loadimage(uint8_t pg, uint16_t off0, uint32_t size, uint32_t addr
     pg++;
     off0 = 0;
   }
+  if (ft_faults != faults) { ft_drop(); return 0xFD; }   // a reset at the last flush
   return ft_sync() && ft_faults == faults ? 0 : 0xFD;
 }
 
@@ -337,7 +338,11 @@ uint8_t net_cover(uint16_t i, uint32_t addr, uint8_t big) BANKED
       if ((r = zf_read_obj(h, off, WIN3 + at, len))) break;
     }
     zf_delete_obj(h);
-    if (!r && !jpeg_ok(slot_page(s), HDR, size)) r = 0xFC;     // cut on the way: not cached
+    if (!r && !jpeg_ok(slot_page(s), HDR, size)) {    // cut on the way: not cached, the host not blamed
+      host_result(order[k], HR_OK);
+      r = 0xFC;
+      continue;
+    }
     if (r) { host_result(order[k], HR_FAIL); continue; }
     host_result(order[k], HR_OK);
     PAGE3(slot_page(s));
