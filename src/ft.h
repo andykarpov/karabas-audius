@@ -87,6 +87,8 @@ enum { FT_BITMAPS = 1, FT_POINTS, FT_LINES, FT_LINE_STRIP, FT_EDGE_STRIP_R, FT_E
 #define CMD_ROMFONT   0xFFFFFF3FUL
 #define CMD_LOADIMAGE 0xFFFFFF24UL
 #define CMD_SETFONT2  0xFFFFFF3BUL
+#define CMD_MEMCPY    0xFFFFFF1DUL
+#define CMD_APPEND    0xFFFFFF1EUL
 #define OPT_CENTERX   0x0200
 #define OPT_CENTERY   0x0400
 #define OPT_CENTER    0x0600
@@ -113,6 +115,7 @@ void ft_rdmem(uint32_t a, void *p, uint16_t n);
 void ft_c(uint32_t w);                          // a word: a display list command or a parameter
 void ft_cmd(uint32_t w);                        // the first word of a coprocessor command
 void ft_c2(uint16_t lo, uint16_t hi);          // one word of two halves
+void ft_v2f(int16_t x, int16_t y);              // VERTEX2F (faster than ft_c(DL_VERTEX2F(...)))
 void ft_cstr(const char *s);                    // a string with its 0, padded to 4
 void ft_flush(void);
 uint8_t ft_idle(void);                          // 1 when the coprocessor has run every command (a fault: reset)

@@ -182,6 +182,17 @@ Watch the app size (1,893,424 B of 0x1F0000).
   solid bars. Board: rects with LINE_WIDTH under 1 px are drawn at half brightness by the FT812 (the
   bars were dull): 1 px for them; the other thin rects of the UI stay as approved.
 
+- **1.3.1, the playing screen at ~29 frames a second** (branch draw-speed): the user found the bars
+  slow and late. Measured on the board (FT REG_CLOCK per part of `draw()`): 5.6 draws a second, a
+  draw ~154 ms, the text ~0.3..0.4 ms a character on the Z80 (the two key lines 50 ms, the title
+  block 47 ms), and the bars fell per pass of the main loop (9x slower than meant). Fixes:
+  `ft_cstr` / `ft_c2` / `ft_v2f` build the words by bytes and halves (a shift of a uint32_t is a
+  loop in SDCC; -30 %); the parts that do not change (header, title block, controls, next + keys,
+  the base lines of the bars) are drawn once, copied from RAM_DL to RAM_G (`CMD_MEMCPY`, 0xE0000,
+  4 KB each) and appended (`CMD_APPEND`) while their key (a hash of what they show) stays; the
+  bars step once per FT frame. Board: 29 draws a second (the full debug line D itself costs ~25 ms
+  a draw: 32-bit divisions of `fmt_u32`). No Cyrillic in the ROM fonts of the FT812.
+
 ## Open
 
 - 320 kbit/s on a weak Wi-Fi (the bench radio dipped to 5..8 KB/s, 40 KB/s needed; HTTP_GET ran at
