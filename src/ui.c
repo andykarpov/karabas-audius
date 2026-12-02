@@ -102,6 +102,8 @@ static uint16_t seek_to;              // the time the seek keys chose
 static uint8_t seek_wait;             // frames until it is sent (the keys gather meanwhile)
 static uint8_t seeking, seek_tries;   // sent, the sound is not there yet; tries of a refused one
 #define SEEK_DELAY 20
+static uint8_t switch_wait;           // frames until the track of Ctrl+arrows is fetched (the keys gather)
+#define SWITCH_DELAY 36               // 0.6 s
 static uint8_t volume = 0;            // attenuation in 0.5 dB steps (0 = full)
 // the spectrum under the cover (AUDIO_GET_VIS of the ESP, Korochinskiy PR #9)
 static vis_t vis;
@@ -965,7 +967,9 @@ static void try_source(void)
 static uint8_t cover_job(void)
 {
   uint8_t st;
-  if (state != ST_OK || prec == 0xFFFF || big_of == prec || idle < 4) return 0;
+  // after the sound has started (or failed): its GET would hold the start of the stream back
+  if (state != ST_OK || prec == 0xFFFF || big_of == prec || idle < 4 || switch_wait
+      || pstate == P_CONNECT) return 0;
   st = net_cover_state(prec, 1);
 #ifdef TEST_JSON
   if (no_cover) st = COV_NONE;
@@ -975,8 +979,8 @@ static uint8_t cover_job(void)
   return 1;
 }
 
-// the stream first (the sound starts sooner); the big cover comes from cover_job
-static void play(uint16_t r)
+// track r is the one played from now on (the screens show it); play_net fetches it
+static void play_ui(uint16_t r)
 {
   prec = r;
   paused = 0;
@@ -984,10 +988,16 @@ static void play(uint16_t r)
   pfile = 0;
   pbase = 0;
   seek_wait = seeking = seek_tries = 0;
-#ifndef TEST_JSON
+  switch_wait = 0;
   pstate = P_CONNECT;
+}
+
+// the stream first (the sound starts sooner); the big cover comes from cover_job once it plays
+static void play_net(void)
+{
+#ifndef TEST_JSON
   wait_draw();                       // "connecting" while the stream URL is fetched
-  strcpy(url_buf, track_at(r)->id);  // RAM for bank 2
+  strcpy(url_buf, track_at(prec)->id);   // RAM for bank 2
   psrc = 0;
   if ((pfail = net_stream(url_buf)) != 0) { zf_audio_stop(); pstate = P_FAIL; }
   else try_source();
@@ -999,11 +1009,27 @@ static void play(uint16_t r)
 #endif
 }
 
+static void play(uint16_t r)
+{
+  play_ui(r);
+  play_net();
+}
+
+// Ctrl+Left / Right: the screen shows track r at once, the old sound stops; the fetch waits until
+// no switch came for SWITCH_DELAY (a run of keys, also those that came during a fetch, = one fetch)
+static void switch_to(uint16_t r)
+{
+  if (!switch_wait) zf_audio_stop();
+  play_ui(r);
+  switch_wait = SWITCH_DELAY;
+}
+
 static void stop(void)
 {
   zf_audio_stop();
   prec = 0xFFFF;
   pstate = P_IDLE;
+  switch_wait = 0;
 #ifdef TEST_JSON
   fake_play = 0;
 #endif
@@ -1053,7 +1079,7 @@ static void do_seek(void)
 static void poll_player(void)
 {
   track_t *t;
-  if (prec == 0xFFFF || pstate == P_IDLE || pstate == P_FAIL) return;
+  if (prec == 0xFFFF || pstate == P_IDLE || pstate == P_FAIL || switch_wait) return;
 #ifndef TEST_JSON
   if (zf_audio_state(&au)) return;
 #endif
@@ -1138,11 +1164,11 @@ static void key(uint16_t k)
   case K_PGUP: if (is_list()) move(-ROWS); else gmove(-ROWS); return;
   case K_PGDN: if (is_list()) move(ROWS); else gmove(ROWS); return;
   case K_LEFT:
-    if (k & KM_CTRL) { if (prec != 0xFFFF && IN_LIST(prec) && prec % TRACKS_MAX) play(prec - 1); }
+    if (k & KM_CTRL) { if (prec != 0xFFFF && IN_LIST(prec) && prec % TRACKS_MAX) switch_to(prec - 1); }
     else seek_key(k & KM_SHIFT ? -60 : -10, 0);
     return;
   case K_RIGHT:
-    if (k & KM_CTRL) { if (has_next()) play(prec + 1); }
+    if (k & KM_CTRL) { if (has_next()) switch_to(prec + 1); }
     else seek_key(k & KM_SHIFT ? 60 : 10, 0);
     return;
   case K_HOME: seek_key(0, 1); return;
@@ -1246,6 +1272,7 @@ void ui_main(void) BANKED
   for (;;) {
     while ((k = kbd_get()) != K_NONE) key(k);
     if (seek_wait && !--seek_wait) do_seek();
+    if (switch_wait && !--switch_wait) play_net();
     // the next page when the cursor is on the last track
     if (state == ST_OK && is_list() && track_count && cursor + 1 == track_count && more_of[list_cur]
         && screen == SCR_BROWSE)

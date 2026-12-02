@@ -211,6 +211,16 @@ Watch the app size (1,893,424 B of 0x1F0000).
   tracks in turn and 12 Ctrl+Right switches, every cover shown, faults 0. The freeze itself was not
   reproduced on the bench.
 
+- **1.3.3, Ctrl+arrows without a long freeze** (branch switch-delay): the user found the UI stopped
+  for long at a track switch until all was loaded, the cover too: `play()` ran the stream URL GET,
+  the stream start and then the 480 cover GET + decode in one go, the keys waited in the buffer and
+  each Ctrl+arrow was a full load in turn. Now Ctrl+arrows show the new track at once (title,
+  placeholder, "connecting"), stop the old sound and fetch only after 0.6 s without another switch
+  (`switch_wait`, as `seek_wait`); keys that came during a fetch also become one. The cover is
+  fetched only once the sound plays (or failed): its GET held the start of the stream back.
+  Next phase: the network as jobs of the main loop (the UI on during a fetch, a switch cancels
+  it) and the stream URL + cover of the next track fetched ahead.
+
 ## Open
 
 - 320 kbit/s on a weak Wi-Fi (the bench radio dipped to 5..8 KB/s, 40 KB/s needed; HTTP_GET ran at
