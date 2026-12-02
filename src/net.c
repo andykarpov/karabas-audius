@@ -204,12 +204,34 @@ static uint8_t lru(uint8_t big)
   return best;
 }
 
-// the JPEG of size bytes in the pages from pg (the first byte at off0 of pg) to the coprocessor
+// byte i of the file in the pages from pg (the first byte at off0 of pg)
+static uint8_t file_byte(uint8_t pg, uint16_t off0, uint32_t i)
+{
+  i += off0;
+  PAGE3(pg + (uint8_t)(i >> 14));
+  return WIN3[(uint16_t)i & (PIECE - 1)];
+}
+
+// 1: SOI at the start and EOI in the last 32 bytes. CMD_LOADIMAGE of a cut JPEG waits for the rest
+// and takes the next commands as image data: the picture stops for good (the sound goes on)
+static uint8_t jpeg_ok(uint8_t pg, uint16_t off0, uint32_t size)
+{
+  uint32_t i, end;
+  if (size < 4 || file_byte(pg, off0, 0) != 0xFF || file_byte(pg, off0, 1) != 0xD8) return 0;
+  end = size > 34 ? size - 32 : 2;
+  for (i = size - 1; i > end; i--)
+    if (file_byte(pg, off0, i) == 0xD9 && file_byte(pg, off0, i - 1) == 0xFF) return 1;
+  return 0;
+}
+
+// the JPEG of size bytes in the pages from pg (the first byte at off0 of pg) to the coprocessor;
+// 0xFC: not a whole JPEG, 0xFD: the coprocessor was reset (a fault, a stall)
 static uint8_t loadimage(uint8_t pg, uint16_t off0, uint32_t size, uint32_t addr)
 {
   uint32_t left = size;
   uint16_t n, k;
   uint8_t *p, faults = ft_faults;
+  if (!jpeg_ok(pg, off0, size)) return 0xFC;
   ft_c(CMD_DLSTART);
   ft_cmd(CMD_LOADIMAGE);
   ft_c(addr);
@@ -219,17 +241,17 @@ static uint8_t loadimage(uint8_t pg, uint16_t off0, uint32_t size, uint32_t addr
     n = PIECE - off0;
     if (n > left) n = (uint16_t)left;
     p = WIN3 + off0;
-    for (k = 0; k < n; k += 4) ft_c(*(uint32_t *)(p + k));   // the tail word: bytes past the end
+    for (k = 0; k < n; k += 4) {
+      // the coprocessor was reset while the data went (a flush of a full list): the rest of the
+      // JPEG would run as commands
+      if (!(k & 0x3FF) && ft_faults != faults) { ft_drop(); return 0xFD; }
+      ft_c(*(uint32_t *)(p + k));   // the tail word: bytes past the end
+    }
     left -= n;
     pg++;
     off0 = 0;
   }
-  ft_flush();
-  // ft_idle also watches for a non-#FFF stall (a decoder waiting forever for more JPEG data) and
-  // resets the command FIFO.  Do not report that recovery as a successfully decoded cover.
-  while (!ft_idle())
-    ;
-  return ft_faults == faults ? 0 : 0xFD;
+  return ft_sync() && ft_faults == faults ? 0 : 0xFD;
 }
 
 static uint8_t from_slot(uint8_t s, uint32_t addr)
@@ -238,7 +260,9 @@ static uint8_t from_slot(uint8_t s, uint32_t addr)
   PAGE3(slot_page(s));
   size = ((slot_hdr_t *)WIN3)->size;
   used[s] = ++clock;
-  return loadimage(slot_page(s), HDR, size, addr);
+  if (!loadimage(slot_page(s), HDR, size, addr)) return 0;
+  key[s] = 0;                      // not decoded: fetched again next time, not a freeze each time
+  return 0xFD;
 }
 
 #ifdef TEST_JSON
@@ -313,6 +337,7 @@ uint8_t net_cover(uint16_t i, uint32_t addr, uint8_t big) BANKED
       if ((r = zf_read_obj(h, off, WIN3 + at, len))) break;
     }
     zf_delete_obj(h);
+    if (!r && !jpeg_ok(slot_page(s), HDR, size)) r = 0xFC;     // cut on the way: not cached
     if (r) { host_result(order[k], HR_FAIL); continue; }
     host_result(order[k], HR_OK);
     PAGE3(slot_page(s));
