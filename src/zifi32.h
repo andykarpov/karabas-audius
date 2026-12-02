@@ -5,7 +5,7 @@
 #include <stdint.h>
 #include "bank.h"
 
-enum { ZF_OK, ZF_ERROR, ZF_TIMEOUT };
+enum { ZF_OK, ZF_ERROR, ZF_TIMEOUT, ZF_BUSY };
 
 typedef struct {
   uint8_t api;
@@ -22,6 +22,11 @@ uint8_t zf_join(const char *ssid, const char *pass) BANKED;   // ZF_OK when the 
 
 // GET of an http(s) URL (up to 1023 bytes) into a memory object of the ESP (PSRAM, up to 2 MB)
 uint8_t zf_http_get(const char *url, uint8_t *handle, uint32_t *size) BANKED;
+// the same GET in the background: start it, then poll (ZF_BUSY until it ends). Meanwhile every
+// other zf_ call waits for it first (the firmware drops commands while one runs); zf_busy: 1 then
+uint8_t zf_get_start(const char *url) BANKED;
+uint8_t zf_get_poll(uint8_t *handle, uint32_t *size) BANKED;
+uint8_t zf_busy(void) BANKED;
 // n (1..16384) bytes of the object from off into dst (RAM: window 3 or the data area)
 uint8_t zf_read_obj(uint8_t handle, uint32_t off, uint8_t *dst, uint16_t n) BANKED;
 void zf_delete_obj(uint8_t handle) BANKED;

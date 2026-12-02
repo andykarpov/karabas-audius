@@ -144,9 +144,38 @@ static uint8_t run(uint8_t c, uint16_t timeout)
 
 uint8_t zf_last_status(void) BANKED { return last_status; }
 
+// ---- HTTP_GET in the background. While a command runs the firmware drops every other one (only
+// BREAK is looked at, and it does not stop a GET), and the GET answers in R_HANDLE / R_SIZE: so
+// one GET at a time, and every other call first waits for it (guard) and keeps its answer for
+// zf_get_poll. The channel is free only when STATUS has left BUSY, whatever the Z80 gave up.
+static uint8_t g_busy;             // a GET runs
+static uint8_t g_done, g_s, g_h;   // its answer, not yet taken by zf_get_poll
+static uint32_t g_size;
+static uint16_t g_t0;
+#define G_TIMEOUT (50 * 120)
+
+static void collect(uint8_t s)
+{
+  g_busy = 0;
+  g_done = 1;
+  g_s = s;
+  if (s == S_READY) { g_h = rd8(R_HANDLE); g_size = rd32(R_SIZE); }
+}
+
+static void guard(void)
+{
+  uint16_t t;
+  if (!g_busy) return;
+  t = ticks - g_t0;
+  collect(wait(t < G_TIMEOUT ? G_TIMEOUT - t : 0, 0xFF));
+}
+
+uint8_t zf_busy(void) BANKED { return g_busy; }
+
 uint8_t zf_detect(zf_info_t *info) BANKED
 {
   uint8_t s, b[6];
+  guard();
   memset(info, 0, sizeof(*info));
   s = rd8(R_STATUS);
   if (s == 0xFF) return 0;               // nothing drives MISO: no module (Go, Mini)
@@ -171,6 +200,7 @@ uint8_t zf_detect(zf_info_t *info) BANKED
 
 uint8_t zf_netstate(void) BANKED
 {
+  guard();
   if (run(CMD_NETSTATE, 50)) return 0xFF;
   return rd8(R_STR);
 }
@@ -179,6 +209,7 @@ uint8_t zf_own_ip(char *ip) BANKED
 {
   uint8_t b[4], i;
   char *p = ip;
+  guard();
   ip[0] = 0;
   if (run(CMD_GET_IP, 50)) return ZF_ERROR;
   rd(R_OWN_IP, b, 4);
@@ -206,6 +237,7 @@ static uint8_t set_str(uint8_t c, const char *s)
 uint8_t zf_join(const char *ssid, const char *pass) BANKED
 {
   uint8_t r;
+  guard();
   if ((r = set_str(CMD_AP_NAME, ssid))) return r;
   if ((r = set_str(CMD_AP_PWD, pass))) return r;
   if ((r = run(CMD_AP_CONNECT, 50 * 30))) return r;
@@ -237,6 +269,7 @@ static uint8_t set_url(const char *url)
 uint8_t zf_http_get(const char *url, uint8_t *handle, uint32_t *size) BANKED
 {
   uint8_t s;
+  guard();
   if ((s = set_url(url))) return s;
   if ((s = run(CMD_HTTP_GET, 50 * 45))) return s;   // the firmware times out after 30 s of silence
   *handle = rd8(R_HANDLE);
@@ -244,9 +277,42 @@ uint8_t zf_http_get(const char *url, uint8_t *handle, uint32_t *size) BANKED
   return ZF_OK;
 }
 
+// the GET of url started; ZF_OK, else the error of SET_URL
+uint8_t zf_get_start(const char *url) BANKED
+{
+  uint8_t s;
+  guard();
+  if ((s = set_url(url))) return s;
+  cmd(CMD_HTTP_GET);
+  g_busy = 1;
+  g_done = 0;
+  g_t0 = ticks;
+  return ZF_OK;
+}
+
+// ZF_BUSY while the GET runs, else its result (handle, size when ZF_OK)
+uint8_t zf_get_poll(uint8_t *handle, uint32_t *size) BANKED
+{
+  uint8_t s;
+  if (g_busy) {
+    s = rd8(R_STATUS);
+    if (s == S_IDLE || s == S_BUSY) {
+      if ((uint16_t)(ticks - g_t0) <= G_TIMEOUT) return ZF_BUSY;
+      s = W_TIMEOUT;
+    }
+    collect(s);
+  }
+  if (!g_done) return ZF_ERROR;
+  g_done = 0;
+  *handle = g_h;
+  *size = g_size;
+  return result(g_s);
+}
+
 uint8_t zf_audio_url(const char *url) BANKED
 {
   uint8_t s, fmt = 0;                // the format from the Content-Type
+  guard();
   if ((s = set_url(url))) return s;
   wr(R_AUDIO_FORMAT, &fmt, 1);
   return run(CMD_AUDIO_URL, 50 * 2);
@@ -255,6 +321,7 @@ uint8_t zf_audio_url(const char *url) BANKED
 uint8_t zf_audio_url_file(const char *url) BANKED
 {
   uint8_t s, fmt = 0;                // the format from the Content-Type
+  guard();
   if ((s = set_url(url))) return s;
   wr(R_AUDIO_FORMAT, &fmt, 1);
   wr32(R_OFFSET, 0);
@@ -263,6 +330,7 @@ uint8_t zf_audio_url_file(const char *url) BANKED
 
 uint8_t zf_audio_seek(uint32_t offset) BANKED
 {
+  guard();
   wr32(R_OFFSET, offset);
   return run(CMD_AUDIO_FLUSH, 50 * 2);
 }
@@ -270,6 +338,7 @@ uint8_t zf_audio_seek(uint32_t offset) BANKED
 uint8_t zf_audio_state(zf_audio_t *a) BANKED
 {
   uint8_t s;
+  guard();
   if ((s = run(CMD_AUDIO_STATE, 50))) return s;
   rd(R_AUDIO_STATE, (uint8_t *)a, sizeof(zf_audio_t));
   return ZF_OK;
@@ -278,6 +347,7 @@ uint8_t zf_audio_state(zf_audio_t *a) BANKED
 uint8_t zf_audio_vis(uint8_t *lv) BANKED
 {
   uint8_t s;
+  guard();
   if ((s = run(CMD_AUDIO_VIS, 50))) return s;
   rd(R_AUDIO_STATE, lv, 20);
   return ZF_OK;
@@ -285,6 +355,7 @@ uint8_t zf_audio_vis(uint8_t *lv) BANKED
 
 static uint8_t audio_param(uint8_t c, uint8_t v)
 {
+  guard();
   wr(R_AUDIO_FORMAT, &v, 1);           // ESP_REG_AUDIO_PARAM: the same register
   return run(c, 50 * 2);
 }
@@ -294,12 +365,14 @@ uint8_t zf_audio_volume(uint8_t att) BANKED { return audio_param(CMD_AUDIO_VOLUM
 
 void zf_audio_stop(void) BANKED
 {
+  guard();
   run(CMD_AUDIO_STOP, 50 * 2);
 }
 
 uint8_t zf_read_obj(uint8_t handle, uint32_t off, uint8_t *dst, uint16_t n) BANKED
 {
   uint8_t s;
+  guard();
   wr(R_HANDLE, &handle, 1);
   wr32(R_OFFSET, off);
   wr32(R_SIZE, n);
@@ -319,6 +392,7 @@ uint8_t zf_read_obj(uint8_t handle, uint32_t off, uint8_t *dst, uint16_t n) BANK
 
 void zf_delete_obj(uint8_t handle) BANKED
 {
+  guard();
   wr(R_HANDLE, &handle, 1);
   run(CMD_DELETE_OBJ, 50 * 2);
 }

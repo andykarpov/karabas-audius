@@ -92,7 +92,7 @@ static uint16_t prec = 0xFFFF;        // the record of the track of the player, 
 #define SOLO_REC LIST_REC(LISTS, 0)   // the record of a playing track whose list was fetched again
 #define IN_LIST(r) ((r) / TRACKS_MAX < LISTS)
 static uint8_t big_ok, paused;
-enum { P_IDLE, P_CONNECT, P_PLAY, P_FAIL };
+enum { P_IDLE, P_CONNECT, P_PLAY, P_FAIL, P_RESOLVE };   // P_RESOLVE: the stream URL is being fetched
 static uint8_t pstate, psrc, pfail;   // the player: state, the source tried, why it failed
 static uint32_t pt0;                  // frames when the source was started
 static uint8_t pfile;                 // the track plays by AUDIO_URL_FILE (it can seek, it ends)
@@ -104,6 +104,20 @@ static uint8_t seeking, seek_tries;   // sent, the sound is not there yet; tries
 #define SEEK_DELAY 20
 static uint8_t switch_wait;           // frames until the track of Ctrl+arrows is fetched (the keys gather)
 #define SWITCH_DELAY 36               // 0.6 s
+// the network jobs (net_sched): the stream of which record stream (audius.h) holds and since when
+static uint16_t stream_rec = 0xFFFF;
+static char stream_id[16];
+static uint32_t stream_f;
+#define STREAM_AGE (60UL * 60 * 10)   // frames a fetched stream URL (signed) is used for: 10 min
+static uint8_t want;                  // ESP commands that waited for a GET (the ESP drops them meanwhile)
+#define W_STOP  1
+#define W_PAUSE 2
+#define W_VOL   4
+static uint32_t play_f, au_f;         // frames() when the sound came, at the last player poll
+static uint8_t pre_stage;             // what is fetched ahead for the next track: 0 stream, 1 cover, 2 done
+static uint8_t src_ahead;             // the sources tried were fetched ahead: none plays = fetch them again once
+static uint16_t pdur;                 // the duration of the track played
+#define PRE_AFTER (60UL * 10)         // frames of sound before (the start of a track has the network)
 static uint8_t volume = 0;            // attenuation in 0.5 dB steps (0 = full)
 // the spectrum under the cover (AUDIO_GET_VIS of the ESP, Korochinskiy PR #9)
 static vis_t vis;
@@ -566,7 +580,16 @@ static uint16_t elapsed(void)
 #ifdef TEST_JSON
   if (fake_play) return seek_step(pbase, (int16_t)((frames() - pt0) / 60), track_at(prec)->duration);
 #endif
-  return pbase + (au.rate ? (uint16_t)(au.played / au.rate) : 0);
+  {
+    uint16_t e = pbase + (au.rate ? (uint16_t)(au.played / au.rate) : 0), d;
+    // no poll while a GET runs (the ESP drops commands): the time goes on by the frames
+    if (pstate == P_PLAY && !paused && au.state == 2 && frames() - au_f > 30) {
+      e += (uint16_t)((frames() - au_f) / 60);
+      d = pdur;
+      if (d && e > d) e = d;
+    }
+    return e;
+  }
 }
 
 // the track played can seek: the firmware, the server (ranges), the decoder, a length
@@ -589,7 +612,7 @@ static void time_text(char *d)
 // the state of the player instead of the time, or NULL while it plays
 static const char *pstatus(void)
 {
-  if (pstate == P_CONNECT) return "соединение…";
+  if (pstate == P_CONNECT || pstate == P_RESOLVE) return "соединение…";
   if (pstate == P_FAIL) {
     fmt_hex8(fmt_str(t3, "нет потока #"), pfail);
     return t3;
@@ -706,6 +729,7 @@ static void vis_job(void)
     if (vis_live) { vis_live = 0; vis_clear(&vis); }
     return;
   }
+  if (zf_busy()) return;              // the levels stand while a GET runs (the ESP drops commands)
   if (zf_audio_vis(vis_raw) != ZF_OK) {
     if (zf_last_status() == ZF_ERR_INV_COMMAND) vis_none = 1;
     return;
@@ -959,6 +983,12 @@ static void try_source(void)
     net_source_result(psrc - 1, 0);
   }
   zf_audio_stop();
+  if (src_ahead) {                   // its signed URLs may be too old: once more from the API
+    src_ahead = 0;
+    stream_rec = 0xFFFF;
+    pstate = P_RESOLVE;
+    return;
+  }
   pstate = P_FAIL;
 }
 
@@ -969,17 +999,18 @@ static uint8_t cover_job(void)
   uint8_t st;
   // after the sound has started (or failed): its GET would hold the start of the stream back
   if (state != ST_OK || prec == 0xFFFF || big_of == prec || idle < 4 || switch_wait
-      || pstate == P_CONNECT) return 0;
+      || (pstate != P_PLAY && pstate != P_FAIL)) return 0;
   st = net_cover_state(prec, 1);
 #ifdef TEST_JSON
   if (no_cover) st = COV_NONE;
 #endif
+  if (st == COV_NET) return 0;       // a job of net_sched fetches it into the cache first
   big_ok = st != COV_NONE && (dbg_cover = net_cover(prec, BIG_ADDR, 1)) == 0;
   big_of = prec;
   return 1;
 }
 
-// track r is the one played from now on (the screens show it); play_net fetches it
+// track r is the one played from now on (the screens show it); net_sched fetches its stream
 static void play_ui(uint16_t r)
 {
   prec = r;
@@ -989,44 +1020,55 @@ static void play_ui(uint16_t r)
   pbase = 0;
   seek_wait = seeking = seek_tries = 0;
   switch_wait = 0;
-  pstate = P_CONNECT;
+  pre_stage = 0;
+  src_ahead = 0;
+  pdur = track_at(r)->duration;
+  pstate = P_RESOLVE;
+  net_job_cancel(r);                 // a job of another track gives up (its GET ends first)
 }
 
-// the stream first (the sound starts sooner); the big cover comes from cover_job once it plays
+// an ESP command now, or when the GET running has ended (the ESP would drop it)
+static void esp_cmd(uint8_t w)
+{
+  if (zf_busy()) { want |= w; return; }
+  want &= ~w;
+  if (w == W_STOP) zf_audio_stop();
+  else if (w == W_PAUSE) zf_audio_pause(paused);
+  else zf_audio_volume(volume);
+}
+
+#ifdef TEST_JSON
 static void play_net(void)
 {
-#ifndef TEST_JSON
-  wait_draw();                       // "connecting" while the stream URL is fetched
-  strcpy(url_buf, track_at(prec)->id);   // RAM for bank 2
-  psrc = 0;
-  if ((pfail = net_stream(url_buf)) != 0) { zf_audio_stop(); pstate = P_FAIL; }
-  else try_source();
-#else
   fake_play = 1;
   pbase = 42;
   pt0 = frames();
   pstate = P_PLAY;
-#endif
 }
+#endif
 
+// the stream first (the sound starts sooner): net_sched; the big cover once it plays
 static void play(uint16_t r)
 {
   play_ui(r);
+#ifdef TEST_JSON
   play_net();
+#endif
 }
 
 // Ctrl+Left / Right: the screen shows track r at once, the old sound stops; the fetch waits until
 // no switch came for SWITCH_DELAY (a run of keys, also those that came during a fetch, = one fetch)
 static void switch_to(uint16_t r)
 {
-  if (!switch_wait) zf_audio_stop();
+  if (!switch_wait) esp_cmd(W_STOP);
   play_ui(r);
   switch_wait = SWITCH_DELAY;
 }
 
 static void stop(void)
 {
-  zf_audio_stop();
+  esp_cmd(W_STOP);
+  net_job_cancel(0xFFFF);
   prec = 0xFFFF;
   pstate = P_IDLE;
   switch_wait = 0;
@@ -1065,6 +1107,7 @@ static void do_seek(void)
 #endif
   if (prec == 0xFFFF || pstate != P_PLAY) return;
   if (seek_to >= dur) { track_ended(); return; }
+  if (zf_busy()) { seek_wait = 1; return; }     // after the GET (the ESP would drop it)
   if (!zf_audio_seek(seek_offset(au.length, dur, seek_to))) {
     pbase = seek_to;
     au.played = 0;                  // PLAYED counts from the seek; until the next poll
@@ -1079,12 +1122,14 @@ static void do_seek(void)
 static void poll_player(void)
 {
   track_t *t;
-  if (prec == 0xFFFF || pstate == P_IDLE || pstate == P_FAIL || switch_wait) return;
+  if (prec == 0xFFFF || pstate == P_IDLE || pstate == P_FAIL || pstate == P_RESOLVE || switch_wait)
+    return;
 #ifndef TEST_JSON
-  if (zf_audio_state(&au)) return;
+  if (zf_busy() || zf_audio_state(&au)) return;
 #endif
+  au_f = frames();
   if (pstate == P_CONNECT) {
-    if (au.state == 2 || au.state == 3) { pstate = P_PLAY; net_source_result(psrc - 1, 1); }
+    if (au.state == 2 || au.state == 3) { pstate = P_PLAY; play_f = frames(); net_source_result(psrc - 1, 1); }
     else if (au.state == 5 || (!au.buffered && frames() - pt0 > 20 * 60)) {   // an error / no data
       pfail = au.state == 5 && au.error ? au.error : 0xC2;
       net_source_result(psrc - 1, 0);
@@ -1185,16 +1230,16 @@ static void key(uint16_t k)
     } else if (track_count) { play(REC(cursor)); screen = SCR_PLAYING; idle = 0; }
     return;
   case ' ':
-    if (pstate == P_PLAY) { paused ^= 1; zf_audio_pause(paused); }
+    if (pstate == P_PLAY) { paused ^= 1; esp_cmd(W_PAUSE); }
     return;
   case '+': case '=':
     if (volume >= 4) volume -= 4; else volume = 0;
-    zf_audio_volume(volume);
+    esp_cmd(W_VOL);
     vol_shown = 120;
     return;
   case '-':
     if (volume < 80) volume += 4;
-    zf_audio_volume(volume);
+    esp_cmd(W_VOL);
     vol_shown = 120;
     return;
   }
@@ -1238,6 +1283,64 @@ static void key(uint16_t k)
   }
 }
 
+#ifndef TEST_JSON
+// 1: stream holds the sources of record r, fetched not too long ago (the URLs are signed)
+static uint8_t stream_for(uint16_t r)
+{
+  return stream_rec == r && frames() - stream_f < STREAM_AGE
+         && !memcmp(track_at(r)->id, stream_id, sizeof stream_id);
+}
+
+// the network jobs (net.c), one at a time, every pass of the main loop: the stream URL of the
+// track to play, then its cover once the sound has come, then (after PRE_AFTER of sound) the stream
+// and the cover of the next track ahead. The UI goes on meanwhile; ESP commands wait (esp_cmd).
+static void net_sched(void)
+{
+  uint8_t t = net_job_step();
+  uint16_t n;
+  if (zf_busy()) return;
+  if (want & W_STOP) esp_cmd(W_STOP);      // before a new stream starts
+  if (want & W_PAUSE) esp_cmd(W_PAUSE);
+  if (want & W_VOL) esp_cmd(W_VOL);
+  if (t == NJ_STREAM) {
+    if (!net_job_r) {
+      stream_rec = net_job_rec;
+      memcpy(stream_id, net_job_id, sizeof stream_id);
+      stream_f = frames();
+    } else if (net_job_r != 0xFA) stream_rec = 0xFFFF;   // stream may hold a part
+  } else if (t == NJ_COVER && net_job_r && net_job_rec == prec
+             && !memcmp(track_at(prec)->id, net_job_id, sizeof net_job_id)) {
+    big_of = prec;                       // no cover: the placeholder, not tried again
+    big_ok = 0;
+  }
+  if (net_job_type() || switch_wait || prec == 0xFFFF) return;
+  if (pstate == P_RESOLVE) {
+    if (stream_for(prec)) {
+      src_ahead = !(t == NJ_STREAM && net_job_rec == prec);   // not the fetch just made for it
+      psrc = 0;
+      try_source();
+    }
+    else if (t == NJ_STREAM && net_job_rec == prec && net_job_r && net_job_r != 0xFA) {
+      pfail = net_job_r;                 // this track's own fetch failed
+      pstate = P_FAIL;
+    } else if ((pfail = net_job_start(NJ_STREAM, prec)) != 0) pstate = P_FAIL;
+    return;
+  }
+  if (pstate != P_PLAY && pstate != P_FAIL) return;
+  if (big_of != prec && net_cover_state(prec, 1) == COV_NET) {
+    if (net_job_start(NJ_COVER, prec)) { big_of = prec; big_ok = 0; }
+    return;
+  }
+  // ahead: once, after some sound, not near the end
+  if (pstate != P_PLAY || pre_stage > 1 || !has_next() || frames() - play_f < PRE_AFTER) return;
+  n = track_at(prec)->duration;
+  if (n && elapsed() + 20 > n) return;
+  n = prec + 1;
+  if (pre_stage++ == 0) { if (!stream_for(n)) net_job_start(NJ_STREAM, n); }
+  else if (net_cover_state(n, 1) == COV_NET) net_job_start(NJ_COVER, n);
+}
+#endif
+
 void ui_main(void) BANKED
 {
   uint16_t k;
@@ -1272,7 +1375,12 @@ void ui_main(void) BANKED
   for (;;) {
     while ((k = kbd_get()) != K_NONE) key(k);
     if (seek_wait && !--seek_wait) do_seek();
+#ifdef TEST_JSON
     if (switch_wait && !--switch_wait) play_net();
+#else
+    if (switch_wait) switch_wait--;
+    net_sched();
+#endif
     // the next page when the cursor is on the last track
     if (state == ST_OK && is_list() && track_count && cursor + 1 == track_count && more_of[list_cur]
         && screen == SCR_BROWSE)
