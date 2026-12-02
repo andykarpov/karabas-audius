@@ -87,6 +87,7 @@ enum { FT_BITMAPS = 1, FT_POINTS, FT_LINES, FT_LINE_STRIP, FT_EDGE_STRIP_R, FT_E
 #define CMD_ROMFONT   0xFFFFFF3FUL
 #define CMD_LOADIMAGE 0xFFFFFF24UL
 #define CMD_SETFONT2  0xFFFFFF3BUL
+#define CMD_MEMWRITE  0xFFFFFF1AUL
 #define CMD_MEMCPY    0xFFFFFF1DUL
 #define CMD_APPEND    0xFFFFFF1EUL
 #define OPT_CENTERX   0x0200
@@ -118,7 +119,9 @@ void ft_c2(uint16_t lo, uint16_t hi);          // one word of two halves
 void ft_v2f(int16_t x, int16_t y);              // VERTEX2F (faster than ft_c(DL_VERTEX2F(...)))
 void ft_cstr(const char *s);                    // a string with its 0, padded to 4
 void ft_flush(void);
-uint8_t ft_idle(void);                          // 1 when the coprocessor has run every command (a fault: reset)
+void ft_drop(void);                             // the words not sent yet are dropped
+uint8_t ft_idle(void);                          // 1 when the coprocessor has run every command (a fault, a stall: reset)
+uint8_t ft_sync(void);                          // sends the list, waits: 1 if it all ran (else reset)
 extern uint8_t ft_faults;                       // coprocessor resets so far
 void ft_text(int16_t x, int16_t y, uint8_t font, uint16_t opt, const char *s);
 void ft_button(int16_t x, int16_t y, int16_t w, int16_t h, uint8_t font, uint16_t opt, const char *s);

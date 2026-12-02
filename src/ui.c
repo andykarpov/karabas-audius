@@ -326,12 +326,14 @@ static void hk_b(uint8_t b) { hk = ((hk << 1) | (hk >> 15)) ^ b; }
 static void hk_w(uint16_t w) { hk_b((uint8_t)w); hk_b(w >> 8); }
 static void hk_s(const char *s, uint8_t n) { while (n-- && *s) hk_b((uint8_t)*s++); }
 
-static uint16_t dlc_wait(void)    // REG_CMD_DL once the coprocessor has run what was sent
+static uint8_t dlc_wait(uint16_t *dl)    // REG_CMD_DL once the coprocessor has run what was sent
 {
-  uint16_t i;
+  uint8_t faults = ft_faults;
   ft_flush();
-  for (i = 0; i < 20000 && !ft_idle(); i++) ;
-  return ft_rd16(FT_REG_CMD_DL);
+  while (!ft_idle()) ;
+  if (ft_faults != faults) return 0;
+  *dl = ft_rd16(FT_REG_CMD_DL);
+  return 1;
 }
 
 // 1: draw the part now (between dlc_begin and dlc_end); 0: it was appended
@@ -345,14 +347,16 @@ static uint8_t dlc_begin(uint8_t i, uint16_t key)
   }
   dlc_len[i] = 0;
   dlc_key[i] = key;
-  dlc_start = dlc_wait();
+  if (!dlc_wait(&dlc_start)) return 1;
   dlc_faults = ft_faults;
   return 1;
 }
 
 static void dlc_end(uint8_t i)
 {
-  uint16_t n = dlc_wait() - dlc_start;
+  uint16_t dl, n;
+  if (!dlc_wait(&dl)) { dlc_len[i] = 0; return; }
+  n = dl - dlc_start;
   if (!n || n > DLC_SIZE || ft_faults != dlc_faults) return;
   ft_cmd(CMD_MEMCPY);
   ft_c(DLC_ADDR + (uint32_t)i * DLC_SIZE);
@@ -816,10 +820,9 @@ static void draw(void)
 
 static void wait_draw(void)        // one frame drawn now (while something slow follows)
 {
-  uint16_t i;
-  for (i = 0; i < 20000 && !ft_idle(); i++) ;
+  while (!ft_idle()) ;
   draw();
-  for (i = 0; i < 20000 && !ft_idle(); i++) ;
+  while (!ft_idle()) ;
   ft_busy();
 }
 

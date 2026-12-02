@@ -193,6 +193,24 @@ Watch the app size (1,893,424 B of 0x1F0000).
   bars step once per FT frame. Board: 29 draws a second (the full debug line D itself costs ~25 ms
   a draw: 32-bit divisions of `fmt_u32`). No Cyrillic in the ROM fonts of the FT812.
 
+- **1.3.2, no frozen picture after a cut cover** (branch ft-stall): Alex Korochinskiy saw the
+  picture stop for good while the music went on, at a track switch (FT812_FREEZE_FIX.patch: a
+  watchdog on REG_CMD_READ in `send()` / `ft_idle()`, 2 s without progress = reset). Found in
+  unreal-ng (`make emujson COVERS="c150.jpg cut480.jpg"`, a 480 cover cut to 2/3): CMD_LOADIMAGE of
+  a cut JPEG waits for the rest and takes the next frames as image data, REG_CMD_READ comes to
+  REG_CMD_WRITE every time, so the coprocessor looks idle and the watchdog never fires (in
+  unreal-ng master and the patch alone froze for good; on the board, Mini G, master showed the top
+  of the cut cover and went on: the chip swallowed frames until their bytes ended the JPEG). Fixes on top of the patch: `jpeg_ok` (SOI, EOI in the last 32 bytes)
+  before a cover goes into the cache (else the next host) and before CMD_LOADIMAGE; `ft_sync` after
+  the JPEG (a CMD_MEMWRITE of a marker to the last word of RAM_G: not written = the commands were
+  swallowed, reset); the rest of the JPEG is not sent after a reset; a cover that fails is dropped
+  from the cache; the stall time counts from the first `ft_idle` after a send (a stale time of a
+  long net wait reset at once); `ticks` read in one instruction (by bytes it could tear at an INT:
+  +256 ticks, a false reset). Board 2026-12-02 (Mini G): the cut cover with `jpeg_ok` off gave
+  faults 1, cov #FD, the UI on (`ft_sync` caught the swallow on the real FT812); real covers: 10
+  tracks in turn and 12 Ctrl+Right switches, every cover shown, faults 0. The freeze itself was not
+  reproduced on the bench.
+
 ## Open
 
 - 320 kbit/s on a weak Wi-Fi (the bench radio dipped to 5..8 KB/s, 40 KB/s needed; HTTP_GET ran at

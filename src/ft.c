@@ -24,6 +24,10 @@ static const ft_mode_t modes[] = {
 uint16_t ft_w, ft_h;
 uint8_t ft_tries;                  // clock starts that missed the clock of the mode (3: all)
 static uint16_t cmd_wp;            // REG_CMD_WRITE as we last wrote it
+// a coprocessor at work moves REG_CMD_READ; one that stands still for CMD_STALL_TICKS (2 s, far
+// more than a frame or a JPEG takes) with commands left is reset (a stall without #FFF)
+#define CMD_STALL_TICKS 100
+static uint16_t idle_rp, idle_t;   // REG_CMD_READ at the last ft_idle and since when (0xFFFF: re-arm)
 static void recover(void);
 #include <string.h>
 
@@ -173,11 +177,14 @@ static uint16_t cl_mark;           // where the command being added starts (ft_c
 static uint8_t send(uint16_t words)
 {
   uint8_t *p = (uint8_t *)cl;
-  uint16_t n = words * 4, k, rp;
+  uint16_t n = words * 4, k, rp, last = 0xFFFF, t = ticks, now;
   if (!n) return 1;
   do {
     rp = ft_rd16(FT_REG_CMD_READ);
-    if (rp == 0xFFF) { recover(); return 0; }
+    if (rp >= 0xFFF) { recover(); return 0; }   // #FFF: a fault; above: not a FIFO pointer
+    now = ticks;                   // in one read (ld hl): ticks - t read by bytes can tear at an INT
+    if (rp != last) { last = rp; t = now; }
+    else if ((uint16_t)(now - t) > CMD_STALL_TICKS) { recover(); return 0; }
   } while (4092 - ((cmd_wp - rp) & 4095) < n);
   k = 4096 - cmd_wp;
   if (k > n) k = n;
@@ -185,6 +192,7 @@ static uint8_t send(uint16_t words)
   if (k < n) ft_wrmem(FT_RAM_CMD, p + k, n - k);
   cmd_wp = (cmd_wp + n) & 4095;
   ft_wr16(FT_REG_CMD_WRITE, cmd_wp);
+  idle_rp = 0xFFFF;                // the stall time of ft_idle counts from its next call
   return 1;
 }
 
@@ -194,10 +202,15 @@ void ft_flush(void)
   cl_n = cl_mark = 0;
 }
 
+void ft_drop(void)
+{
+  cl_n = cl_mark = 0;
+}
+
 uint8_t ft_faults;
 
-// a coprocessor fault (REG_CMD_READ = #FFF, e.g. a JPEG it cannot decode) stops it for good: reset
-// it (REG_CPURESET) and its FIFO, so the next display list runs again
+// a coprocessor fault (REG_CMD_READ = #FFF, e.g. a JPEG it cannot decode) or a stall stops it for
+// good: reset it (REG_CPURESET) and its FIFO, so the next display list runs again
 static void recover(void)
 {
   ft_wr8(FT_REG_CPURESET, 1);
@@ -206,14 +219,43 @@ static void recover(void)
   ft_wr16(FT_REG_CMD_DL, 0);
   ft_wr8(FT_REG_CPURESET, 0);
   cmd_wp = 0;
+  idle_rp = 0xFFFF;
   ft_faults++;
 }
 
 uint8_t ft_idle(void)
 {
   uint16_t rp = ft_rd16(FT_REG_CMD_READ);
-  if (rp == 0xFFF) { recover(); return 1; }
-  return rp == cmd_wp;
+  if (rp >= 0xFFF) { recover(); return 1; }
+  if (rp == cmd_wp) return 1;
+  if (rp != idle_rp) { idle_rp = rp; idle_t = ticks; }
+  else if ((uint16_t)(ticks - idle_t) > CMD_STALL_TICKS) { recover(); return 1; }
+  return 0;
+}
+
+// the last word of RAM_G: the marker of ft_sync
+#define SYNC_ADDR 0xFFFFCUL
+#define SYNC_MARK 0x5A5AA5A5UL
+
+// 1: the coprocessor has run every command sent. A streaming command waiting for more data (a
+// CMD_LOADIMAGE of a cut JPEG) takes the next words as its data and REG_CMD_READ comes to cmd_wp
+// as if all of them ran: a CMD_MEMWRITE of a marker after them shows whether they did. Else (or
+// after a fault or a stall) the coprocessor is reset: 0
+uint8_t ft_sync(void)
+{
+  uint8_t f = ft_faults;
+  ft_wr32(SYNC_ADDR, 0);
+  ft_cmd(CMD_MEMWRITE);
+  ft_c(SYNC_ADDR);
+  ft_c(4);
+  ft_c(SYNC_MARK);
+  ft_flush();
+  while (!ft_idle())
+    ;
+  if (ft_faults != f) return 0;
+  if (ft_rd32(SYNC_ADDR) == SYNC_MARK) return 1;
+  recover();
+  return 0;
 }
 
 static uint8_t *ft_slot(void);
