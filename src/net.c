@@ -41,20 +41,19 @@ static uint8_t src_host[MIRRORS + 1];   // the host of each source (0 = stream.u
 static uint8_t src_order[MIRRORS + 1];  // the sources in the order to try
 static uint8_t src_n;
 
-uint8_t net_stream(const char *id) BANKED
+#ifndef TEST_JSON
+static uint8_t fetch_read(uint8_t h, uint32_t size);
+
+// the response of /tracks?id= (object h of size bytes) parsed into stream, the order of its sources
+static uint8_t stream_parse(uint8_t h, uint32_t size)
 {
-  char *p;
   uint8_t r;
-  strcpy(src, API_BASE "/tracks?id=");
-  p = src + strlen(src);
-  strcpy(p, id);
-  strcat(p, "&" APP_NAME_Q);
   only_stream = 1;
   got_one = 0;
   stream.url[0] = 0;
   stream.mirrors = 0;
   tracks_stream(1);
-  r = net_fetch(src, 0);
+  r = fetch_read(h, size);
   tracks_stream(0);
   only_stream = 0;
   if (r) return r;
@@ -76,6 +75,8 @@ uint8_t net_stream(const char *id) BANKED
   }
   return 0;
 }
+
+#endif
 
 void net_source_result(uint8_t k, uint8_t ok) BANKED
 {
@@ -123,14 +124,23 @@ uint8_t net_fetch(const char *url, uint8_t more) BANKED
 uint8_t net_fetch(const char *url, uint8_t more) BANKED
 {
   uint8_t h, r;
-  uint32_t off = 0, size;
-  uint16_t n;
+  uint32_t size;
   memset(&fetch, 0, sizeof fetch);
-  if (!only_stream && !more) track_count = 0;
+  if (!more) track_count = 0;
   if ((r = zf_http_get(url, &h, &size))) {
     fetch.err = r; fetch.step = 1; fetch.status = zf_last_status();
     return r;
   }
+  return fetch_read(h, size);
+}
+
+// object h of size bytes read in pieces and parsed, then deleted; ZF_OK or the error (also in fetch)
+static uint8_t fetch_read(uint8_t h, uint32_t size)
+{
+  uint8_t r;
+  uint32_t off = 0;
+  uint16_t n;
+  memset(&fetch, 0, sizeof fetch);
   fetch.bytes = size;
   tracks_begin(got);
   while (off < size) {
@@ -281,6 +291,15 @@ uint8_t net_cover(uint16_t i, uint32_t addr, uint8_t big) BANKED
 }
 
 uint8_t net_cover_state(uint16_t i, uint8_t big) BANKED { (void)i; (void)big; return COV_CACHED; }
+
+// no network in the test: no jobs
+uint8_t net_job_r;
+uint16_t net_job_rec;
+char net_job_id[16];
+uint8_t net_job_type(void) BANKED { return NJ_NONE; }
+void net_job_cancel(uint16_t keep) BANKED { (void)keep; }
+uint8_t net_job_start(uint8_t type, uint16_t rec) BANKED { (void)type; (void)rec; return 0xFF; }
+uint8_t net_job_step(void) BANKED { return NJ_NONE; }
 #else
 // the URL and the path of art share src (free while no stream is being set up)
 #define url  src
@@ -307,51 +326,138 @@ uint8_t net_cover_state(uint16_t i, uint8_t big) BANKED
   return find(id, big) != 0xFF ? COV_CACHED : COV_NET;
 }
 
+// the cover of track i from the cache decoded into RAM_G at addr; 0xFB not cached (net_job_start)
 uint8_t net_cover(uint16_t i, uint32_t addr, uint8_t big) BANKED
 {
-  uint8_t h, r = 0xFF, s, pg, k, n, order[ART_HOSTS];
-  uint32_t size, off, limit = big ? (uint32_t)BIG_PAGES * PIECE - HDR : PIECE - HDR;
-  uint16_t len;
-  char *q;
+  uint8_t s;
   track_fields(i);
   if (!(flags & TF_ART) || (flags & (big ? TF_NOBIG : TF_NOART))) return 0xFF;
   if ((s = find(id, big)) != 0xFF) return from_slot(s, addr);
-  if (big && (q = strstr(path, "150x150"))) { q[0] = '4'; q[1] = '8'; q[2] = '0'; q[4] = '4'; q[5] = '8'; q[6] = '0'; }
-  s = lru(big);
-  key[s] = 0;
-  n = host_order(hosts, ART_HOSTS, order, 0);
-  for (k = 0; k < n; k++) {
-    host_get(order[k], url);
-    { uint8_t j = 0; const char *c = url + 8;          // without https://
-      while (c[j] && j < sizeof cov_host - 1) { cov_host[j] = c[j]; j++; }
-      cov_host[j] = 0; }
-    strcat(url, path);
-    r = zf_http_get(url, &h, &size);
-    cov_status = zf_last_status();
-    if (r) { host_result(order[k], cov_status == 0xB3 ? HR_MISSING : HR_FAIL); continue; }
-    if (!size || size > limit) { zf_delete_obj(h); r = 0xFE; host_result(order[k], HR_OK); break; }
-    for (off = 0, pg = slot_page(s); off < size; off += len, pg++) {
-      uint16_t at = off ? 0 : HDR;
-      len = PIECE - at;
-      if (len > size - off) len = (uint16_t)(size - off);
-      PAGE3(pg);
-      if ((r = zf_read_obj(h, off, WIN3 + at, len))) break;
-    }
-    zf_delete_obj(h);
-    if (!r && !jpeg_ok(slot_page(s), HDR, size)) {    // cut on the way: not cached, the host not blamed
-      host_result(order[k], HR_OK);
-      r = 0xFC;
-      continue;
-    }
-    if (r) { host_result(order[k], HR_FAIL); continue; }
-    host_result(order[k], HR_OK);
-    PAGE3(slot_page(s));
-    memcpy(((slot_hdr_t *)WIN3)->id, id, sizeof id);
-    ((slot_hdr_t *)WIN3)->size = size;
-    key[s] = hash(id);
-    return from_slot(s, addr);
-  }
-  track_at(i)->flags |= big ? TF_NOBIG : TF_NOART;   // no host had it: not tried again
+  return 0xFB;
+}
+
+// ---- jobs: a fetch that goes on over passes of the main loop (one GET at a time: zifi32.c). A
+// job keeps what it needs (the id, the path, the hosts) itself: the track records may change
+// meanwhile (a list fetched again), and src is free only while a GET is being started.
+uint8_t net_job_r;                // the result of the job that has just ended (net_job_step)
+uint16_t net_job_rec;             // its record
+char net_job_id[16];              // its track
+static uint8_t j_type, j_stale, j_k, j_n, j_order[ART_HOSTS];
+static char j_path[sizeof(((track_t *)0)->art)];
+
+uint8_t net_job_type(void) BANKED { return j_type; }
+
+void net_job_cancel(uint16_t keep) BANKED
+{
+  if (j_type && net_job_rec != keep) j_stale = 1;
+}
+
+// the GET of the cover from host j_order[j_k]; 0 started
+static uint8_t cover_get(void)
+{
+  uint8_t j = 0;
+  const char *c;
+  host_get(j_order[j_k], src);
+  for (c = src + 8; c[j] && j < sizeof cov_host - 1; j++) cov_host[j] = c[j];   // without https://
+  cov_host[j] = 0;
+  strcat(src, j_path);
+  return zf_get_start(src);
+}
+
+// the next host of the cover, or the end of the job: ZF_BUSY when a GET runs again
+static uint8_t cover_next(uint8_t r)
+{
+  track_t *t;
+  while (!j_stale && ++j_k < j_n)
+    if (!cover_get()) return ZF_BUSY;
+  if (j_stale) return r;           // given up: the hosts left were not tried
+  t = track_at(net_job_rec);
+  if (!memcmp(t->id, net_job_id, sizeof net_job_id))
+    t->flags |= TF_NOBIG;          // no host had it: not tried again
   return r;
+}
+
+uint8_t net_job_start(uint8_t type, uint16_t rec) BANKED
+{
+  track_t *t = track_at(rec);
+  uint8_t p, h[ART_HOSTS];
+  char *q;
+  if (j_type) return 0xF9;
+  memcpy(net_job_id, t->id, sizeof net_job_id);
+  net_job_rec = rec;
+  j_stale = 0;
+  if (type == NJ_STREAM) {
+    strcpy(src, API_BASE "/tracks?id=");
+    strcat(src, net_job_id);
+    strcat(src, "&" APP_NAME_Q);
+    if ((p = zf_get_start(src)) != 0) return p;
+  } else {
+    p = url_path(t->art);
+    if (!(t->flags & TF_ART) || !p || (t->flags & TF_NOBIG)) return 0xFF;
+    strcpy(j_path, t->art + p);
+    memcpy(h, t->art_host, sizeof h);
+    if ((q = strstr(j_path, "150x150")) != 0) { q[0] = '4'; q[1] = '8'; q[2] = '0'; q[4] = '4'; q[5] = '8'; q[6] = '0'; }
+    j_n = host_order(h, ART_HOSTS, j_order, 0);
+    for (j_k = 0; j_k < j_n; j_k++)
+      if (!cover_get()) break;
+    if (j_k >= j_n) {
+      t = track_at(rec);
+      t->flags |= TF_NOBIG;
+      return 0xFF;
+    }
+  }
+  j_type = type;
+  return 0;
+}
+
+// the cover answer (r, object h of size bytes) into a slot of the cache
+static uint8_t cover_done(uint8_t r, uint8_t h, uint32_t size)
+{
+  uint8_t s, pg;
+  uint32_t off, limit = (uint32_t)BIG_PAGES * PIECE - HDR;
+  uint16_t len;
+  cov_status = zf_last_status();
+  if (r) {
+    host_result(j_order[j_k], cov_status == 0xB3 ? HR_MISSING : HR_FAIL);
+    return cover_next(r);
+  }
+  host_result(j_order[j_k], HR_OK);
+  if (!size || size > limit) { zf_delete_obj(h); j_k = j_n; return cover_next(0xFE); }   // the mirrors have the same
+  s = lru(1);
+  key[s] = 0;
+  for (off = 0, pg = slot_page(s); off < size; off += len, pg++) {
+    uint16_t at = off ? 0 : HDR;
+    len = PIECE - at;
+    if (len > size - off) len = (uint16_t)(size - off);
+    PAGE3(pg);
+    if ((r = zf_read_obj(h, off, WIN3 + at, len))) break;
+  }
+  zf_delete_obj(h);
+  if (!r && !jpeg_ok(slot_page(s), HDR, size)) r = 0xFC;    // cut on the way: not cached
+  if (r) return cover_next(r);
+  PAGE3(slot_page(s));
+  memcpy(((slot_hdr_t *)WIN3)->id, net_job_id, sizeof net_job_id);
+  ((slot_hdr_t *)WIN3)->size = size;
+  key[s] = hash(net_job_id);
+  return 0;
+}
+
+uint8_t net_job_step(void) BANKED
+{
+  uint8_t h, r, t;
+  uint32_t size;
+  if (!j_type) return NJ_NONE;
+  r = zf_get_poll(&h, &size);
+  if (r == ZF_BUSY) return NJ_NONE;
+  if (j_type == NJ_STREAM) {
+    if (!r) {
+      if (j_stale) { zf_delete_obj(h); r = 0xFA; }   // not wanted any more: stream keeps its sources
+      else r = stream_parse(h, size);
+    }
+  } else if ((r = cover_done(r, h, size)) == ZF_BUSY) return NJ_NONE;
+  t = j_type;
+  j_type = 0;
+  net_job_r = r;
+  return t;
 }
 #endif
