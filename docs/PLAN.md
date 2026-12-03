@@ -244,3 +244,11 @@ Watch the app size (1,893,424 B of 0x1F0000).
 - Korochinskiy PRs #6 (TLS cross-signed chains) and #7 (32 Wi-Fi RX buffers): open; karabas-go ships
   our build with both (#82, #83).
 - Seek by the Xing TOC instead of the linear byte (a VBR file of another source).
+- The spectrum and the time alive during a background GET (user: the falling bars of 1.4.0 look
+  like a bug, 2026-12-03; not now). ESP: while `is_busy` (spi_slave.cpp) let AUDIO_GET_VIS and
+  AUDIO_GET_STATE through in a quiet mode: their registers (0x10..0x38) do not overlap the answer
+  of HTTP_GET (R_SIZE 0x03, R_HANDLE 0x0B), but they must not set STATUS (the Z80 waits for it to
+  leave BUSY for the GET); a free register counts such answers instead. SPG: during a GET send the
+  command, wait for the counter to change, read the levels / PLAYED; an older firmware (no change):
+  the bars stand as in 1.3.3, not fall. Korochinskiy PR (in Russian) + our build in karabas-go
+  `firmware/esp32-s3`, the user flashes the ESP; then SPG 1.4.1.
