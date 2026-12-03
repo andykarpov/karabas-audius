@@ -108,7 +108,7 @@ static uint8_t switch_wait;           // frames until the track of Ctrl+arrows i
 static uint16_t stream_rec = 0xFFFF;
 static char stream_id[16];
 static uint32_t stream_f;
-#define STREAM_AGE (60UL * 60 * 10)   // frames a fetched stream URL (signed) is used for: 10 min
+#define STREAM_AGE (60UL * 60 * 25)   // frames a fetched stream URL (signed) is used for: 25 min (still 206 after 30)
 static uint8_t want;                  // ESP commands that waited for a GET (the ESP drops them meanwhile)
 #define W_STOP  1
 #define W_PAUSE 2
@@ -581,13 +581,16 @@ static uint16_t elapsed(void)
   if (fake_play) return seek_step(pbase, (int16_t)((frames() - pt0) / 60), track_at(prec)->duration);
 #endif
   {
-    uint16_t e = pbase + (au.rate ? (uint16_t)(au.played / au.rate) : 0), d;
-    // no poll while a GET runs (the ESP drops commands): the time goes on by the frames
-    if (pstate == P_PLAY && !paused && au.state == 2 && frames() - au_f > 30) {
-      e += (uint16_t)((frames() - au_f) / 60);
-      d = pdur;
-      if (d && e > d) e = d;
-    }
+    uint32_t f;                      // frames played (60 a second)
+    uint16_t e, d;
+    if (!au.rate) return pbase;
+    f = au.played / au.rate * 60 + au.played % au.rate * 60 / au.rate;
+    // since the last poll the time goes on by the frames (no poll while a GET runs: the ESP
+    // drops commands), so the seconds come evenly
+    if (pstate == P_PLAY && !paused && au.state == 2) f += frames() - au_f;
+    e = pbase + (uint16_t)(f / 60);
+    d = pdur;
+    if (d && e > d) e = d;
     return e;
   }
 }
@@ -1111,6 +1114,7 @@ static void do_seek(void)
   if (!zf_audio_seek(seek_offset(au.length, dur, seek_to))) {
     pbase = seek_to;
     au.played = 0;                  // PLAYED counts from the seek; until the next poll
+    au_f = frames();
     seeking = 1;
   } else if (++seek_tries < 5) {
     seek_wait = SEEK_DELAY;         // refused (the decoder not open yet): again
