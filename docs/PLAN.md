@@ -218,8 +218,23 @@ Watch the app size (1,893,424 B of 0x1F0000).
   placeholder, "connecting"), stop the old sound and fetch only after 0.6 s without another switch
   (`switch_wait`, as `seek_wait`); keys that came during a fetch also become one. The cover is
   fetched only once the sound plays (or failed): its GET held the start of the stream back.
-  Next phase: the network as jobs of the main loop (the UI on during a fetch, a switch cancels
-  it) and the stream URL + cover of the next track fetched ahead.
+
+- **1.4.0, the network while the UI runs** (branch net-jobs, with 1.3.3 that was not released):
+  the ZiFi32 firmware drops every command while one runs (`is_busy` of spi_slave.cpp, only BREAK
+  is looked at and it does not stop a GET) and a GET answers in R_HANDLE / R_SIZE: so one GET at a
+  time in the background (`zf_get_start` / `zf_get_poll`), every other `zf_` call waits for it
+  first and keeps its answer. `net.c` jobs NJ_STREAM (/tracks?id= -> stream) and NJ_COVER (the 480
+  into the JPEG cache) keep their own id, path and hosts; a switch gives the job up (its GET still
+  ends, no other host is tried, a stream answer is dropped). `ui.c`: P_RESOLVE while the URL is
+  fetched; `net_sched` starts the stream, its cover once the sound came, then after 10 s of sound
+  the stream URL and the cover of the next track (a URL fetched ahead is used for 25 min: a signed
+  URL still gave 206 after 30 min, 2026-12-03; when none of its sources plays it is fetched again
+  once). Stop / pause / volume / seek wait for a running GET; the player and the spectrum are not
+  polled then: the time goes on by the frames, the bars fall as in silence (the user's choice;
+  a firmware that answers AUDIO_GET_VIS during a GET would keep them). Board (Mini G, 2 frames a
+  second): the UI never stopped; Ctrl+Right to the next track (fetched ahead) shown in 1.5 s,
+  sound in ~5.5 s (13.5 in 1.3.3), cover from the cache; 4x Ctrl+Right: sound in ~9.5 s, cover in
+  ~12.5 s (27 s in 1.3.3, with the UI stopped 1-4 s and 14-26 s).
 
 ## Open
 
