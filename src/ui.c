@@ -732,8 +732,9 @@ static void vis_job(void)
     if (vis_live) { vis_live = 0; vis_clear(&vis); }
     return;
   }
-  if (zf_busy()) return;              // the levels stand while a GET runs (the ESP drops commands)
-  if (zf_audio_vis(vis_raw) != ZF_OK) {
+  if (zf_busy()) {                   // no levels while a GET runs (the ESP drops commands):
+    memset(vis_raw, 0, VIS_BANDS);     // the bars fall as in silence, rise again after it
+  } else if (zf_audio_vis(vis_raw) != ZF_OK) {
     if (zf_last_status() == ZF_ERR_INV_COMMAND) vis_none = 1;
     return;
   }
