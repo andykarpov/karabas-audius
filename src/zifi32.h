@@ -23,13 +23,24 @@ uint8_t zf_join(const char *ssid, const char *pass) BANKED;   // ZF_OK when the 
 // GET of an http(s) URL (up to 1023 bytes) into a memory object of the ESP (PSRAM, up to 2 MB)
 uint8_t zf_http_get(const char *url, uint8_t *handle, uint32_t *size) BANKED;
 // the same GET in the background: start it, then poll (ZF_BUSY until it ends). Meanwhile every
-// other zf_ call waits for it first (the firmware drops commands while one runs); zf_busy: 1 then
+// other zf_ call waits for it first (another command would hide the GET's STATUS); zf_busy: 1 then
 uint8_t zf_get_start(const char *url) BANKED;
 uint8_t zf_get_poll(uint8_t *handle, uint32_t *size) BANKED;
 uint8_t zf_busy(void) BANKED;
+// 1: the firmware takes AUDIO_GET_VIS during a GET (2026.12.06-ft), zf_audio_vis then gives levels
+uint8_t zf_vis_sideband(void) BANKED;
 // n (1..16384) bytes of the object from off into dst (RAM: window 3 or the data area)
 uint8_t zf_read_obj(uint8_t handle, uint32_t off, uint8_t *dst, uint16_t n) BANKED;
 void zf_delete_obj(uint8_t handle) BANKED;
+
+// Optional Audius asset ELF embedded in the SPG. It decodes a 480x480 JPEG
+// object already in ESP PSRAM and uploads RGB565 directly to FT812 RAM_G.
+uint8_t zf_asset_init(void) BANKED;
+uint8_t zf_asset_ready(void) BANKED;
+uint8_t zf_asset_cover(uint8_t jpeg_handle, uint32_t jpeg_size) BANKED;
+#ifdef TEST_JSON
+uint8_t zf_asset_test_pages(uint8_t page, uint32_t size) BANKED;
+#endif
 
 // the audio player of the ESP (doc/esp32-audio.md of the firmware): its state registers 0x10..0x38
 typedef struct {
@@ -52,9 +63,11 @@ uint8_t zf_audio_url(const char *url) BANKED;        // AUDIO_URL: the ESP reads
 uint8_t zf_audio_url_file(const char *url) BANKED;
 uint8_t zf_audio_seek(uint32_t offset) BANKED;       // AUDIO_FLUSH: on from that byte of the file
 uint8_t zf_audio_state(zf_audio_t *a) BANKED;
-// AUDIO_GET_VIS: 20 bytes (16 band levels, peak L, R, flags, seq; 0.5 dB steps, 120 = 0 dB);
-// ZF_ERROR with zf_last_status() == ZF_ERR_INV_COMMAND: an older firmware. The first call
-// switches the analysis of the ESP on, it stops 1 s after the last.
+// AUDIO_GET_VIS: 20 bytes (16 band levels, peak L, R, flags, seq; 0.5 dB steps, 120 = 0 dB).
+// During a background HTTP_GET this is a STATUS-preserving sideband snapshot, so the analyser
+// keeps running without consuming the GET result. The first call switches analysis on; it stops
+// 1 s after the last. ZF_ERR_INV_COMMAND means an older firmware. ZF_BUSY: a GET runs and the
+// firmware has no sideband (older than 2026.12.06-ft), or the GET has just ended: no levels now.
 uint8_t zf_audio_vis(uint8_t *lv) BANKED;
 void zf_audio_stop(void) BANKED;
 uint8_t zf_audio_pause(uint8_t on) BANKED;            // 1 pause, 0 on

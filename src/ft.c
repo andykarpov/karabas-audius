@@ -1,6 +1,38 @@
 // FT812 driver (ft.h). Common code: called from every bank.
 #include "ft.h"
 #include "ts.h"
+#include "spi_guard.h"
+#ifdef AUDIO_BUS_DIAG
+#include "video.h"
+#endif
+#if defined(FT_FIFO_READ5) && (!defined(FT_FIFO_VERIFY) || defined(AUDIO_FPGA_ONLY))
+#error FT_FIFO_READ5 requires FIFO verification with the mixed direct-ESP path
+#endif
+#if defined(FT_FIFO_REPAIR) && (!defined(FT_FIFO_READ5) || defined(FT_READ_AB))
+#error FT_FIFO_REPAIR requires the mixed READ5 build, not FPGA-only read A/B
+#endif
+#if defined(FT_FIFO_LOOP) && !defined(FT_FIFO_REPAIR)
+#error FT_FIFO_LOOP requires FT_FIFO_REPAIR
+#endif
+
+uint8_t spi_guard;
+handoff_diag_t handoff_diag;
+volatile uint8_t irq_on;          // IRQ_START has run (ts.h)
+#ifdef AUDIO_FPGA_ONLY
+#if !defined(AUDIO_BUS_DIAG) || !defined(FT_FIFO_VERIFY)
+#error AUDIO_FPGA_ONLY requires the sticky diagnostic and FIFO verification
+#endif
+uint32_t ft_verified_bytes;
+uint16_t ft_verified_batches;
+#endif
+#ifdef FT_READ_AB
+#ifndef AUDIO_FPGA_ONLY
+#error FT_READ_AB requires AUDIO_FPGA_ONLY
+#endif
+uint8_t ft_read_mode, ft_read_configured;
+uint32_t ft_read_transactions, ft_read_bytes;
+void spi_in_paced(uint8_t *p, uint16_t n);
+#endif
 
 typedef struct {
   uint8_t mul, div;
@@ -28,13 +60,63 @@ static uint16_t cmd_wp;            // REG_CMD_WRITE as we last wrote it
 // more than a frame or a JPEG takes) with commands left is reset (a stall without #FFF)
 #define CMD_STALL_TICKS 100
 static uint16_t idle_rp, idle_t;   // REG_CMD_READ at the last ft_idle and since when (0xFFFF: re-arm)
+static uint16_t idle_polls;
+static uint32_t frame_raw, frame_total;
+ft_frame_diag_t ft_frame_diag;
+ft_write_diag_t ft_write_diag;
 static void recover(void);
+static void reset_fifo(void);
 #include <string.h>
+
+#ifdef FT_FIFO_VERIFY
+#ifndef AUDIO_BUS_DIAG
+#error FT_FIFO_VERIFY requires the first-fault diagnostic build
+#endif
+ft_fifo_diag_t ft_fifo_diag;
+
+// Diagnostic only: never repair by writing. The optional READ5 build accepts
+// the first matching reread; otherwise preserve the source/five failed samples.
+static uint8_t verify_written(uint32_t address, const uint8_t *source,
+                             uint16_t size, uint8_t kind,
+                             uint16_t old_wp, uint16_t next_wp)
+{
+  ft_fifo_diag.kind = kind;
+  ft_fifo_diag.old_wp = old_wp;
+  ft_fifo_diag.next_wp = next_wp;
+  while (size) {
+    uint8_t n = size > sizeof ft_fifo_diag.expected ? sizeof ft_fifo_diag.expected : size;
+    ft_fifo_diag.address = address;
+    ft_fifo_diag.size = n;
+    memcpy(ft_fifo_diag.expected, source, n);
+    ft_rdmem(address, ft_fifo_diag.first, n);
+    if (memcmp(ft_fifo_diag.expected, ft_fifo_diag.first, n)) {
+#ifdef FT_FIFO_READ5
+      if (!video_fifo_retry5()) { // first correct reread accepts; only five bad reads stop
+#ifdef FT_FIFO_REPAIR
+        video_fifo_fault();     // quarantine; UI drops the entire frame before reset
+#else
+        recover();
+#endif
+        return 0;
+      }
+#else
+      ft_rdmem(address, ft_fifo_diag.second, n);
+      video_fifo_mismatch();       // UART only; emits original and both reads
+      recover();                  // first-fault snapshots, then sticky #82
+      return 0;
+#endif
+    }
+    address += n; source += n; size -= n;
+  }
+  return 1;
+}
+#endif
 
 static uint8_t hdr[4];
 
 static void hcmd(uint8_t c, uint8_t p)       // host command: 3 bytes
 {
+  if (spi_guard) return;
   SPI_CTRL = SPI_FT_ON;
   SPI_DATA = c;
   SPI_DATA = p;
@@ -62,16 +144,60 @@ static void start_rd(uint32_t a)
 
 void ft_wrmem(uint32_t a, const void *p, uint16_t n)
 {
+  if (spi_guard) return;
+  ft_write_diag.address = a;
+  ft_write_diag.size = n;
+  ft_write_diag.tick = ticks;
+  ++ft_write_diag.count;
   start_wr(a);
   spi_out((const uint8_t *)p, n);
   SPI_CTRL = SPI_OFF;
 }
 
+#if defined(FT_READ_AB) || defined(FT_FIFO_REPAIR)
+static void read_slice(uint32_t a, uint8_t *p, uint16_t n)
+{
+  start_rd(a);
+#ifdef FT_READ_AB
+  if (ft_read_mode & 1) spi_in_paced(p, n);
+  else spi_in(p, n);
+#else
+  spi_in(p, n);                  // fixed mode 2: original INIR, no pacing/SCK change
+#endif
+  SPI_CTRL = SPI_OFF;
+}
+
+// Interrupts off (IRQ_OFF / IRQ_ON of ts.h, not __critical). No FIFO polling, UART or banked
+// code here: the entire CS/header/dummy/payload/CS interval is <=16 bytes.
+static void read_slice_atomic(uint32_t a, uint8_t *p, uint16_t n)
+{
+  IRQ_OFF();
+  read_slice(a, p, n);
+  IRQ_ON();
+}
+#endif
+
 void ft_rdmem(uint32_t a, void *p, uint16_t n)
 {
+  if (spi_guard) { memset(p, 0xFF, n); return; }
+#if defined(FT_READ_AB) || defined(FT_FIFO_REPAIR)
+  while (n) {
+    uint16_t k = n > 16 ? 16 : n;
+#ifdef FT_READ_AB
+    if (ft_read_mode & 2) read_slice_atomic(a, p, k);
+    else read_slice(a, p, k);
+    ++ft_read_transactions;
+    ft_read_bytes += k;           // payload only, not SPI header/dummy clocks
+#else
+    read_slice_atomic(a, p, k);
+#endif
+    a += k; p = (uint8_t *)p + k; n -= k;
+  }
+#else
   start_rd(a);
   spi_in((uint8_t *)p, n);
   SPI_CTRL = SPI_OFF;
+#endif
 }
 
 void ft_wr8(uint32_t a, uint8_t v) { ft_wrmem(a, &v, 1); }
@@ -82,11 +208,17 @@ uint16_t ft_rd16(uint32_t a) { ft_rdmem(a, hdr, 2); return *(uint16_t *)hdr; }
 uint32_t ft_rd32(uint32_t a) { ft_rdmem(a, hdr, 4); return *(uint32_t *)hdr; }
 
 // waits n frames of the TS-Conf video (20.48 ms: 448 x 320 at 7 MHz), interrupts on (ticks, crt0.s)
-static void wait_ticks(uint8_t n)
+static uint8_t wait_ticks(uint8_t n)
 {
-  uint16_t t;
-  __asm__("ei");
-  for (t = ticks; (uint16_t)(ticks - t) < n; ) __asm__("halt");
+  uint16_t t, budget;
+  IRQ_START();
+  while (n--) {
+    t = ticks;
+    budget = 0xFFFF;
+    // No HALT: even a missing interrupt must eventually return to the caller.
+    while (ticks == t) if (!--budget) return 0;
+  }
+  return 1;
 }
 
 // The clock start of the firmware boot menu (karabas-go-firmware lib/ft812, ft_power_up): host
@@ -99,25 +231,25 @@ static uint8_t clock_up(uint8_t mul)
   uint16_t t;
   uint32_t c, want;
   hcmd(0x43, 0);                   // PWRDOWN
-  wait_ticks(2);
+  if (!wait_ticks(2)) return 0;
   hcmd(0x00, 0);                   // ACTIVE: out of PWRDOWN
-  wait_ticks(3);
+  if (!wait_ticks(3)) return 0;
   hcmd(0x42, 0);                   // SLEEP
-  wait_ticks(2);
+  if (!wait_ticks(2)) return 0;
   hcmd(0x44, 0);                   // CLKEXT: FT_CLK of the board (8 MHz)
-  wait_ticks(2);
+  if (!wait_ticks(2)) return 0;
   hcmd(0x61, mul | (mul * 8 > 42 ? 0x40 : 0));   // CLKSEL: x mul, PLL range 1 above 42 MHz
-  wait_ticks(2);
+  if (!wait_ticks(2)) return 0;
   hcmd(0x00, 0);                   // ACTIVE
-  wait_ticks(3);                   // PLL lock
+  if (!wait_ticks(3)) return 0;     // PLL lock
   for (t = 0; ft_rd8(FT_REG_ID) != FT_ID; )
     if (++t == 0) return 0;
   for (t = 0; ft_rd16(FT_REG_CPURESET); )
     if (++t == 0) return 0;
   // REG_CLOCK over 10 frames (204.8 ms): mul x 8 MHz x 0.2048 s = mul x 1638400, within 5 %
-  wait_ticks(1);
+  if (!wait_ticks(1)) return 0;
   c = ft_rd32(FT_REG_CLOCK);
-  wait_ticks(10);
+  if (!wait_ticks(10)) return 0;
   c = ft_rd32(FT_REG_CLOCK) - c;
   want = (uint32_t)mul * 1638400UL;
   return c > want - want / 20 && c < want + want / 20;
@@ -126,12 +258,14 @@ static uint8_t clock_up(uint8_t mul)
 uint8_t ft_init(uint8_t m)
 {
   const ft_mode_t *md = &modes[m];
+  if (spi_guard) return 0;
   // three tries as the firmware; after them the mode is set anyway (an emulator may not count
   // REG_CLOCK), but the FT812 must answer
   for (ft_tries = 0; ft_tries < 3 && !clock_up(md->mul); ft_tries++)
     ;
   if (ft_rd8(FT_REG_ID) != FT_ID || ft_rd16(FT_REG_CPURESET))
     return 0;
+  ft_wr8(FT_REG_PCLK, 0);          // apply the complete timing before restarting scanout
   ft_wr32(FT_REG_FREQUENCY, (uint32_t)md->mul * 8000000UL);   // the timers and the audio of the chip
   ft_wr16(FT_REG_HCYCLE, md->hfp + md->hs + md->hbp + md->hv);
   ft_wr16(FT_REG_HOFFSET, md->hfp + md->hs + md->hbp);
@@ -159,8 +293,57 @@ uint8_t ft_init(uint8_t m)
   ft_wr8(FT_REG_PCLK, md->div);    // the pixel clock starts here
   ft_wr8(FT_REG_INT_MASK, 1);      // SWAP
   ft_wr8(FT_REG_INT_EN, 1);
-  cmd_wp = ft_rd16(FT_REG_CMD_WRITE);
+  reset_fifo();                   // normal startup, not a detected runtime fault
+  ft_drop();
+  frame_raw = ft_rd32(FT_REG_FRAMES); // preserve the UI's monotonic clock across FT resets
   return 1;
+}
+
+uint32_t ft_frames(void)
+{
+  uint32_t raw, second, delta;
+  if (spi_guard) return frame_total;
+  raw = ft_rd32(FT_REG_FRAMES);
+  if (raw == frame_raw && raw != 0xFFFFFFFFUL) return frame_total;
+  // Confirm a changed count in a separate SPI transaction. A single corrupt
+  // forward read used to poison frame_raw and cause a false half-second stall.
+  second = ft_rd32(FT_REG_FRAMES);
+  if (raw == 0xFFFFFFFFUL || second == 0xFFFFFFFFUL || second - raw > 1) {
+    ++ft_frame_diag.rejects;
+    ft_frame_diag.kind = 1;
+  } else {
+    delta = second - frame_raw;
+    if (delta < 65536UL) {
+      frame_total += delta;
+      frame_raw = second;
+      return frame_total;
+    }
+    // Two consistent reads below the old baseline mean a reset or an earlier
+    // poisoned baseline. Rebase without moving UI time backwards, then resume
+    // counting NEW frames; never wait for the physical counter to catch up.
+    ++ft_frame_diag.rebases;
+    ft_frame_diag.kind = 2;
+  }
+  ft_frame_diag.base = frame_raw;
+  ft_frame_diag.first = raw;
+  ft_frame_diag.second = second;
+  ft_frame_diag.tick = ticks;
+  if (ft_frame_diag.kind == 2) frame_raw = second;
+  return frame_total;
+}
+
+uint8_t ft_wait_frame(uint32_t previous)
+{
+  uint16_t t = ticks, now, budget;
+  for (;;) {
+    if (ft_frames() != previous) return 1;
+    now = ticks;
+    if ((uint16_t)(now - t) >= 25) return 0;
+    // Pace register reads by the independent TS frame as the old HALT did,
+    // without flooding the suspect SPI link or sleeping forever without IRQ.
+    budget = 0xFFFF;
+    while (ticks == now) if (!--budget) return 0;
+  }
 }
 
 // ---- coprocessor list
@@ -177,9 +360,13 @@ static uint16_t cl_mark;           // where the command being added starts (ft_c
 static uint8_t send(uint16_t words)
 {
   uint8_t *p = (uint8_t *)cl;
-  uint16_t n = words * 4, k, rp, last = 0xFFFF, t = ticks, now;
+  uint16_t n = words * 4, k, rp, last = 0xFFFF, t = ticks, now, budget = 0xFFFF;
+#ifdef FT_FIFO_VERIFY
+  uint16_t old_wp = cmd_wp, next_wp = (cmd_wp + n) & 4095;
+#endif
   if (!n) return 1;
   do {
+    if (!--budget) { recover(); return 0; }
     rp = ft_rd16(FT_REG_CMD_READ);
     if (rp >= 0xFFF) { recover(); return 0; }   // #FFF: a fault; above: not a FIFO pointer
     now = ticks;                   // in one read (ld hl): ticks - t read by bytes can tear at an INT
@@ -190,9 +377,23 @@ static uint8_t send(uint16_t words)
   if (k > n) k = n;
   ft_wrmem(FT_RAM_CMD + cmd_wp, p, k);
   if (k < n) ft_wrmem(FT_RAM_CMD, p + k, n - k);
+#ifdef FT_FIFO_VERIFY
+  // Both parts are still UNPUBLISHED. A damaged payload must never advance WP.
+  if (!verify_written(FT_RAM_CMD + cmd_wp, p, k, 1, old_wp, next_wp)) return 0;
+  if (k < n && !verify_written(FT_RAM_CMD, p + k, n - k, 1, old_wp, next_wp)) return 0;
+#endif
   cmd_wp = (cmd_wp + n) & 4095;
   ft_wr16(FT_REG_CMD_WRITE, cmd_wp);
+#ifdef FT_FIFO_VERIFY
+  // This detects a damaged publication too, but cannot undo its execution.
+  if (!verify_written(FT_REG_CMD_WRITE, (const uint8_t *)&cmd_wp, 2, 2, old_wp, next_wp)) return 0;
+#endif
+#ifdef AUDIO_FPGA_ONLY
+  ft_verified_bytes += n; // only fully verified and published payloads
+  ++ft_verified_batches;
+#endif
   idle_rp = 0xFFFF;                // the stall time of ft_idle counts from its next call
+  idle_polls = 0;
   return 1;
 }
 
@@ -213,6 +414,16 @@ uint8_t ft_faults;
 // good: reset it (REG_CPURESET) and its FIFO, so the next display list runs again
 static void recover(void)
 {
+#ifdef AUDIO_BUS_DIAG
+  if (!spi_guard) (void)video_restore(VIDEO_CONTENT);
+#else
+  reset_fifo();
+#endif
+}
+
+static void reset_fifo(void)
+{
+  if (spi_guard) return;
   ft_wr8(FT_REG_CPURESET, 1);
   ft_wr16(FT_REG_CMD_READ, 0);
   ft_wr16(FT_REG_CMD_WRITE, 0);
@@ -220,14 +431,39 @@ static void recover(void)
   ft_wr8(FT_REG_CPURESET, 0);
   cmd_wp = 0;
   idle_rp = 0xFFFF;
+  idle_polls = 0;
   ft_faults++;
 }
+
+#ifdef FT_FIFO_REPAIR
+uint8_t ft_fifo_restart(void)
+{
+  if (spi_guard || video_fifo_state != 2) return 0;
+  // Never touch FIFO pointers until the reset assertion is read back.
+  // Any mismatch returns to the caller. It must not publish/replay old data.
+  ft_wr8(FT_REG_CPURESET, 1);
+  if (ft_rd8(FT_REG_CPURESET) != 1 || ft_rd8(FT_REG_CPURESET) != 1) return 0;
+  ft_wr16(FT_REG_CMD_READ, 0);
+  ft_wr16(FT_REG_CMD_WRITE, 0);
+  ft_wr16(FT_REG_CMD_DL, 0);
+  if (ft_rd16(FT_REG_CMD_READ) || ft_rd16(FT_REG_CMD_READ) ||
+      ft_rd16(FT_REG_CMD_WRITE) || ft_rd16(FT_REG_CMD_WRITE) ||
+      ft_rd16(FT_REG_CMD_DL) || ft_rd16(FT_REG_CMD_DL)) return 0;
+  ft_wr8(FT_REG_CPURESET, 0);
+  if (ft_rd8(FT_REG_CPURESET) || ft_rd8(FT_REG_CPURESET)) return 0;
+  cmd_wp = 0;
+  idle_rp = 0xFFFF; idle_polls = 0;
+  ft_drop();
+  return 1;
+}
+#endif
 
 uint8_t ft_idle(void)
 {
   uint16_t rp = ft_rd16(FT_REG_CMD_READ);
   if (rp >= 0xFFF) { recover(); return 1; }
-  if (rp == cmd_wp) return 1;
+  if (rp == cmd_wp) { idle_polls = 0; return 1; }
+  if (++idle_polls == 0xFFFF) { recover(); return 1; }
   if (rp != idle_rp) { idle_rp = rp; idle_t = ticks; }
   else if ((uint16_t)(ticks - idle_t) > CMD_STALL_TICKS) { recover(); return 1; }
   return 0;
@@ -244,6 +480,7 @@ uint8_t ft_idle(void)
 uint8_t ft_sync(void)
 {
   uint8_t f = ft_faults;
+  if (spi_guard) return 0;
   ft_wr32(SYNC_ADDR, 0);
   ft_cmd(CMD_MEMWRITE);
   ft_c(SYNC_ADDR);

@@ -10,15 +10,24 @@ the Korochinskiy firmware shipped in karabas-go `firmware/esp32-s3`). The plan, 
 
 ## Build and layout
 
-- `make` -> `build/audius.spg` (SDCC 4.2 `sdcc` / `sdasz80`, Python 3 tools); `make test` = host
-  tests (`tests/host/test_*.c` with gcc, `tests/test_*.py`), seconds; `make emu` = the spg in
-  unreal-ng TSL-VDAC2, headless (emu-shot) -> `build/emu.png`; `tools/emu_dbg.py` = the same plus
-  WebAPI calls (registers, memory) for debugging.
+- `make` -> `build/audius.spg` (SDCC 4.2 `sdcc` / `sdasz80`, Python 3 tools) with `REL_FLAGS`, the
+  release set of Alex Korochinskiy's `tools/build_bus_diag.py` (AUDIO_BUS_DIAG AUDIO_RELEASE
+  FT_FIFO_VERIFY / READ5 / REPAIR / LOOP: only this set is tested); `make release` = the same code by
+  `tools/build.py` (+ manifest.json); `make test` = host tests (`tests/host/test_*.c` with gcc,
+  `tests/test_*.py`), seconds; `make ztest` = his tests of the linked Z80 code (Python `z80`, models
+  of the FT812 / ESP); `make emu` = the spg in unreal-ng TSL-VDAC2, headless (emu-shot) ->
+  `build/emu.png`; `tools/emu_dbg.py` = the same plus WebAPI calls (`get:/registers`,
+  `get:/memory/read/<addr>?length=n`) for debugging. unreal-ng faults its coprocessor on most frames
+  with custom-font text (1.4.0 too) and `dlcache.c` never swaps a frame with a fault (any flags), so
+  since 1.5.0 the emulator shows the first screens only (the list, before Enter); swapping such frames
+  anyway shows garbage. UI frames are checked on the board until unreal-ng is fixed.
+- `res/AUDIUS.ELF`: the cover ELF of the ESP (`esp-asset/`), kept built; `make elf ESP_TC=...` needs
+  Xtensa GCC 14.2.0 (the same bytes, sha a728fb61; 15.2 of IDF 6.1 gives another module).
 - Memory map (`src/bank.h`, `src/crt0.s`, from karabas-gopher): window 0 = page #20: common code
   #0100-#1FFF + data and stack #2000-#3FFF; windows 1 + 2 = code bank n (pages #30 + 2n, #31 + 2n,
-  `BANKED` calls); window 3 = buffers (`PAGE3`, the pages in `src/ts.h`: JSON, tracks, hosts, the
+  `BANKED` calls); window 3 = buffers (`PAGE3`, the pages in `src/ts.h`: JSON, tracks, hosts, the ELF in #50, the
   JPEG cache #A0-#DF; the fonts in their pages until they are copied into RAM_G at the start, font14 in #A1-#A3). `tools/ihxsplit.py` checks the limits; the common code is small: no printf
-  (`src/fmt.c`). Data + stack share 8 KB (data 6.1 KB in Ф5, `l__DATA` of the map): big buffers go
+  (`src/fmt.c`). Data + stack share 8 KB (data 7.1 KB in 1.5.0, stack room 1 KB, `l__DATA` of the map): big buffers go
   in pages.
 - `src/ft.c`: own FT812 driver (SPI #77 = 7 / 3, #57; `spi_out` / `spi_in` OTIR / INIR in crt0.s),
   the coprocessor list goes into the RAM_CMD ring. Do not use the coprocessor widgets
@@ -40,11 +49,23 @@ the Korochinskiy firmware shipped in karabas-go `firmware/esp32-s3`). The plan, 
   FT812 does not. A constant string of bank 1 must be copied to RAM before a bank 2 call.
 - Speed: text costs the Z80 ~0.3 ms a character (SDCC); never build words with uint32_t shifts
   (`ft_c2`, `ft_v2f`, `ft_cstr` work by halves / bytes). Parts that rarely change go through
-  `dlc_begin` / `dlc_end` of ui.c (drawn once, kept in RAM_G at 0xE0000, CMD_APPEND); their key
+  `dlc_begin` / `dlc_end` of dlcache.c (drawn once, kept in RAM_G at 0xE0000, CMD_APPEND); their key
   must cover everything they show. The playing screen runs at ~29 draws a second.
 - Covers: only the 480x480 of the track played (`cover_job`), on the playing screen and in the panel;
   the list rows have none (a fetch blocked the keys for seconds). The thumbnail cache of net.c is unused.
+  On the firmware 2026.12.06-ft the JPEG stays in an ESP object (`esp_owned` slot) and the ELF loaded
+  at the start (`zf_asset_init`) decodes it and writes RAM_G itself (`zf_asset_cover`: RUN_FUNC3_API,
+  status 6 + generation, F2 grant, `#77 = #82` hands the bus over, bit 7 = the ESP_CS latch of the
+  TS-Conf core, then `#77 = 2`). `spi_guard` (spi_guard.h) stops every #77 user (FT, ESP, SD) while
+  the bus is away; a lost handover = SPI_FROZEN for good (the ESP may still hold the bus).
+- `ft.c` (release flags): every RAM_CMD write and REG_CMD_WRITE read back (16-byte IRQ-masked slices,
+  up to five reads); a mismatch, a fault or a stall = SPI_REPAIR: `video.c` resets the coprocessor
+  and the UI draws the whole frame again, once a second until it holds (keys wait meanwhile).
+  `dlcache.c` (the kept DL parts) never swaps a frame with a fault. `video.c` checks the video
+  registers each second; F5 restarts the picture.
 - Long waits call `ft_busy()` (the spinner, REG_MACRO_0/1).
+- No `__critical` (SDCC saves IFF by LD A,I: an interrupt during it leaves them off for good, the
+  frames stop): IRQ_OFF / IRQ_ON of `src/ts.h`; `tests/test_irq.py` checks it.
 - Board checks: `AUDIUS.SPG` on SD2 by `kg_board.py sd --sd2`, run from WC (hwq ticket).
 
 ## Rules
@@ -52,7 +73,10 @@ the Korochinskiy firmware shipped in karabas-go `firmware/esp32-s3`). The plan, 
 - One branch and one PR per phase of the plan.
 - UI frames: shown to the user and approved before the merge.
 - Emulator checks with emu-shot (unreal-ng), never on the user display.
-- The ESP firmware: v1.0 / 1.1 run on the shipped one unchanged; 1.2 uses AUDIO_URL_FILE (0x9A,
+- The ESP firmware: 1.5 knows 2026.12.06-ft (Korochinskiy; its API / feature versions are the old
+  ones) by VFS_SERVER_STATE 0x2E = READY (older: 0x80): only then the cover ELF and AUDIO_GET_VIS
+  during a GET (the command byte alone, STATUS kept). An older firmware runs a command sent during a
+  GET (set_status(BUSY) frees its gate) and its STATUS replaces the GET's. v1.0 / 1.1 run on the shipped one unchanged; 1.2 uses AUDIO_URL_FILE (0x9A,
   HTTP ranges, seek; branch `karabas/http-range` of the Korochinskiy firmware) and falls back to
   AUDIO_URL without seek when the ESP answers "no such command"; 1.3 polls AUDIO_GET_VIS (0x9B, PR #9)
   for the spectrum and shows none on an older firmware. Read LENGTH / POS (0x31 / 0x35)

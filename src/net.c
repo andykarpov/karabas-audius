@@ -4,6 +4,9 @@
 #include "zifi32.h"
 #include "ft.h"
 #include "hosts.h"
+#ifdef AUDIO_FPGA_ONLY
+#include "video.h"
+#endif
 
 fetch_t fetch;
 uint8_t list_cur;
@@ -171,6 +174,8 @@ static uint8_t fetch_read(uint8_t h, uint32_t size)
 typedef struct {
   char id[16];
   uint32_t size;
+  uint8_t esp_handle;              // all values, including zero, are valid ESP handles
+  uint8_t esp_owned;               // JPEG remains in ESP PSRAM, not in local pages
 } slot_hdr_t;
 
 static uint16_t key[THUMB_SLOTS + BIG_SLOTS];   // a hash of the id, 0 = empty
@@ -262,15 +267,30 @@ static uint8_t loadimage(uint8_t pg, uint16_t off0, uint32_t size, uint32_t addr
     off0 = 0;
   }
   if (ft_faults != faults) { ft_drop(); return 0xFD; }   // a reset at the last flush
+#ifdef AUDIO_FPGA_ONLY
+  if (!ft_sync() || ft_faults != faults) return 0xFD;
+  ++video_zx_covers;
+  return 0;
+#else
   return ft_sync() && ft_faults == faults ? 0 : 0xFD;
+#endif
 }
 
 static uint8_t from_slot(uint8_t s, uint32_t addr)
 {
   uint32_t size;
+  uint8_t h;
   PAGE3(slot_page(s));
   size = ((slot_hdr_t *)WIN3)->size;
+  h = ((slot_hdr_t *)WIN3)->esp_handle;
   used[s] = ++clock;
+  if (((slot_hdr_t *)WIN3)->esp_owned) {
+    uint8_t r = zf_asset_ready() ? zf_asset_cover(h, size) : 0xFD;
+    if (!r) return 0;
+    zf_delete_obj(h);
+    key[s] = 0;
+    return 0xFD;
+  }
   if (!loadimage(slot_page(s), HDR, size, addr)) return 0;
   key[s] = 0;                      // not decoded: fetched again next time, not a freeze each time
   return 0xFD;
@@ -287,6 +307,7 @@ uint8_t net_cover(uint16_t i, uint32_t addr, uint8_t big) BANKED
   PAGE3(pg);
   size = *(uint32_t *)WIN3;
   if (!size || size > 0x10000UL) return 0xFF;
+  if (big && zf_asset_ready()) return zf_asset_test_pages(pg, size);
   return loadimage(pg, 4, size, addr);
 }
 
@@ -424,7 +445,21 @@ static uint8_t cover_done(uint8_t r, uint8_t h, uint32_t size)
   host_result(j_order[j_k], HR_OK);
   if (!size || size > limit) { zf_delete_obj(h); j_k = j_n; return cover_next(0xFE); }   // the mirrors have the same
   s = lru(1);
+  if (key[s]) {
+    uint8_t old;
+    PAGE3(slot_page(s)); old = ((slot_hdr_t *)WIN3)->esp_handle;
+    if (((slot_hdr_t *)WIN3)->esp_owned) zf_delete_obj(old);
+  }
   key[s] = 0;
+  if (zf_asset_ready()) {
+    PAGE3(slot_page(s));
+    memcpy(((slot_hdr_t *)WIN3)->id, net_job_id, sizeof net_job_id);
+    ((slot_hdr_t *)WIN3)->size = size;
+    ((slot_hdr_t *)WIN3)->esp_handle = h;
+    ((slot_hdr_t *)WIN3)->esp_owned = 1;
+    key[s] = hash(net_job_id);
+    return 0;
+  }
   for (off = 0, pg = slot_page(s); off < size; off += len, pg++) {
     uint16_t at = off ? 0 : HDR;
     len = PIECE - at;
@@ -438,6 +473,8 @@ static uint8_t cover_done(uint8_t r, uint8_t h, uint32_t size)
   PAGE3(slot_page(s));
   memcpy(((slot_hdr_t *)WIN3)->id, net_job_id, sizeof net_job_id);
   ((slot_hdr_t *)WIN3)->size = size;
+  ((slot_hdr_t *)WIN3)->esp_handle = 0;
+  ((slot_hdr_t *)WIN3)->esp_owned = 0;
   key[s] = hash(net_job_id);
   return 0;
 }
