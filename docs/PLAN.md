@@ -283,6 +283,26 @@ sent during a GET is run and its STATUS replaces the GET's (1.4.0 said "dropped"
 ## Open
 
 - After an ESP restart (F12) the cover ELF is gone and the covers fail until the SPG starts again.
+  Not worth a fix (2026-12-06): in the player the ESP restarts only by a crash (panic, watchdog,
+  brownout), and then the Wi-Fi is gone too (no autoconnect).
+- The late STATUS of an abandoned GET (a patch of the ESP firmware, PR to Korochinskiy; to decide).
+  The helper task of the ESP runs the network GETs and RUN_FUNC3_API one after the other; while a GET
+  runs the dispatcher takes the next command (set_status(BUSY) frees `is_busy`), queues it and writes
+  BUSY; the GET's set_status(READY) at its end then replaces that STATUS, and the Z80 takes it for
+  the end of a command not yet begun (the #FD covers of 1.5.0 before the IRQ fix). BREAK does not
+  stop a GET (a stub). Since the IRQ fix the client waits for the GET up to 120 s (guard), so only a
+  longer GET (or another client) hits it. Choices:
+  1. (proposed) the ESP numbers the commands it takes; a network GET that ends after a newer command
+     was taken does not write STATUS (a diagnostic counter instead); the queued command then writes
+     its own. No client change; only the network GETs, so Doom's nested ELF / WAD commands keep their
+     behaviour. The object of the abandoned GET stays in the ESP (as now).
+  2. the ESP refuses commands while a network GET runs: the refusal overwrites the GET's BUSY,
+     Gopher / ESPPLAY may send commands during a GET today, the clients must retry. Not advised.
+  3. BREAK aborts the GET (the HTTP read loop of the ESP stops, frees the object, writes STATUS;
+     the client sends BREAK when it gives up and waits for that STATUS): the cleanest, most work on
+     both sides; the way to a key that cancels a load.
+  4. nothing in the firmware (the client already waits).
+  Check after the patch: Audius, Doom, ESPPLAY, Gopher on the board.
 - A cover the ESP took (status 6) but could not write (a nonzero result after the ACK) still leaves
   `handoff_diag.result` set: the next FIFO fault then releases the bus for good (his policy; a refused
   cover before the grant no longer does, `test_refused_cover_keeps_fifo_recovery`).
