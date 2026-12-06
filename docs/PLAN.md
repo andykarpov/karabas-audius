@@ -42,6 +42,18 @@ track (403 / 404 / 410 there = the original once more); LENGTH 0x31, POS 0x35, f
 64 KB pre-buffer (not at the end of the file). Host test `test/radio_host` (a model of a server).
 Watch the app size (1,893,424 B of 0x1F0000).
 
+The release 2026.12.06-ft of Korochinskiy (his `main` 828aa37, built by his `tools/build_release.py`;
+karabas-go ships our build of it: the same code, 1,887,200 B): our PRs #1-#8 merged, the code of #9
+(still open), and his own: AUDIO_GET_VIS during an HTTP_GET (a write of the command byte alone; the
+ISR answers into the VIS registers and leaves STATUS, admitted only while `active_command` is
+HTTP_GET and STATUS is BUSY), `ElfServices::ft_ramg_write` (an ELF writes RAM_G over the bus handed
+over by the Z80, dual SPI ~26.67 MHz, the late F2 grant of Doom; needs DOOM_SD_DIRECT), AP_CONNECT
+without an SSID = the saved network, SMB / VFS (VFS_SERVER_STATE 0x2E), logs errors only, Wi-Fi IRAM
+options off (internal RAM for the ELF services). API / feature versions unchanged: the SPG knows it by
+0x2E (READY; older: ESP_ERR_INV_COMMAND). His repository no longer has the host tests (`test/`).
+Found while reading the older one (fd81db4): `set_status(ESP_ST_BUSY)` clears `is_busy`, so a command
+sent during a GET is run and its STATUS replaces the GET's (1.4.0 said "dropped"; it sent none).
+
 ## Phases
 
 - **Ф1 skeleton** (done, branch f1-skeleton): the frame of karabas-gopher (crt0, banks, mkspg,
@@ -236,19 +248,35 @@ Watch the app size (1,893,424 B of 0x1F0000).
   sound in ~5.5 s (13.5 in 1.3.3), cover from the cache; 4x Ctrl+Right: sound in ~9.5 s, cover in
   ~12.5 s (27 s in 1.3.3, with the UI stopped 1-4 s and 14-26 s).
 
+- **1.5.0, the covers on the ESP, the checked picture** (branch ft-esp-covers): 1.4.0-ft.1 of Alex
+  Korochinskiy (archive of 2026-12-06, his commit), tested by him on a ZX Evolution (a diagnostic
+  build of the same policy played overnight; 253 FIFO recoveries, no failed handoff). The cover ELF
+  (`esp-asset/`, ROM tjpgd of the ESP32-S3, 480x480 only) decodes the JPEG left in the ESP object and
+  writes RAM_G (`zf_asset_cover`); every coprocessor list is read back before / after it is
+  published (five reads, the first right one taken; else the FIFO reset and the whole frame drawn
+  again, once a second, no limit); no frame with a fault is swapped; reads in IRQ-masked slices of
+  16 bytes; REG_FRAMES read twice; waits bounded without interrupts; the video registers checked each
+  second (`video.c`); F5 restarts the picture. Ours on top: `make` keeps `build/audius.spg` with his
+  release flags (`make release` = his `tools/build.py`, the same pages), the ELF built in
+  `res/AUDIUS.ELF` (GCC 14.2.0 only: the same bytes as his; 15.2 differs), the firmware probe 0x2E
+  (the ELF and the sideband only on 2026.12.06-ft: on the older one the ELF loads but can not write
+  RAM_G, and a command during a GET replaces its STATUS) with the 1.4.0 bars on an older one, the
+  sideband only while STATUS is still BUSY (a GET that just failed would otherwise read READY: a few
+  microseconds remain), `make ztest`. His SPG is rebuilt from the sources byte for byte (but the build
+  time). unreal-ng faults its coprocessor on custom-font text (1.4.0 too: 25 -> 42 faults in the play
+  test) and the release then never swaps a frame: the emulator shows the first screens only; with
+  `REL_FLAGS=` the old path runs as in 1.4.0 (24 draws in 10 s both). Board check needed: Mini G
+  (TS-Conf core with the ESP_CS latch, 26112601 or newer), covers, the bars during a GET, draws a
+  second (D) against 29, the older firmware path.
+
 ## Open
 
+- After an ESP restart (F12) the cover ELF is gone and the covers fail until the SPG starts again.
+- A deterministic coprocessor fault (none known on the real FT812) would keep the release redrawing
+  once a second with the keys waiting.
 - 320 kbit/s on a weak Wi-Fi (the bench radio dipped to 5..8 KB/s, 40 KB/s needed; HTTP_GET ran at
   ~12 KB/s on the bench): the sound starts ~30 s after Enter.
 - Playlists (heavy JSON: 10 trending playlists = 405 KB).
-- Korochinskiy PRs #6 (TLS cross-signed chains) and #7 (32 Wi-Fi RX buffers): open; karabas-go ships
-  our build with both (#82, #83).
 - Seek by the Xing TOC instead of the linear byte (a VBR file of another source).
-- The spectrum and the time alive during a background GET (user: the falling bars of 1.4.0 look
-  like a bug, 2026-12-03; not now). ESP: while `is_busy` (spi_slave.cpp) let AUDIO_GET_VIS and
-  AUDIO_GET_STATE through in a quiet mode: their registers (0x10..0x38) do not overlap the answer
-  of HTTP_GET (R_SIZE 0x03, R_HANDLE 0x0B), but they must not set STATUS (the Z80 waits for it to
-  leave BUSY for the GET); a free register counts such answers instead. SPG: during a GET send the
-  command, wait for the counter to change, read the levels / PLAYED; an older firmware (no change):
-  the bars stand as in 1.3.3, not fall. Korochinskiy PR (in Russian) + our build in karabas-go
-  `firmware/esp32-s3`, the user flashes the ESP; then SPG 1.4.1.
+- The time during a background GET goes by the frames: AUDIO_GET_STATE is not a sideband in
+  2026.12.06-ft (only AUDIO_GET_VIS is).
