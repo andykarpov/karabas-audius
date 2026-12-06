@@ -267,9 +267,18 @@ sent during a GET is run and its STATUS replaces the GET's (1.4.0 said "dropped"
   time). unreal-ng faults its coprocessor on custom-font text (1.4.0 too: 25 -> 42 faults in the play
   test) and `dlcache.c` never swaps a frame with a fault (whatever the flags): the emulator shows the
   first screens only (the list before Enter; `dbg_draws` goes on, 24 in 10 s as 1.4.0, but no frame
-  is shown; swapped anyway, the rest of a faulted frame is garbage). Board check needed: Mini G
-  (TS-Conf core with the ESP_CS latch, 26112601 or newer), covers, the bars during a GET, draws a
-  second (D) against 29, the older firmware path.
+  is shown; swapped anyway, the rest of a faulted frame is garbage). Board check (Mini G, TS-Conf
+  26112801, 2026-12-06): on the older firmware the Z80 path (covers by CMD_LOADIMAGE, bars); on
+  2026.12.06-ft the covers through the ELF (handoff counted: grant, ACK, rc 0), the bars alive
+  through the GETs, F5; ~13 draws a second with D (the same on both firmwares; 29 was 1.3 without
+  the FIFO checks). Found there: his `__critical` (read_slice_atomic, direct_grant) saved IFF by
+  LD A,I, and a frame interrupt during it left the interrupts off for good: seconds into playing
+  `ticks` froze, every wait() fell to its loop budget, guard() gave up a cover GET still running and
+  its late READY ended the next RUN_FUNC3_API (the first cover failed now and then, #FD). Now
+  IRQ_OFF / IRQ_ON of ts.h (EI only after IRQ_START), `tests/test_irq.py` keeps __critical out. The
+  debug line overran `line[]` with a long mirror name (since 1.4.0): the host cut to 20. Not checked:
+  the ESP restart (F12 of the board resets the whole machine), Doom / ESPPLAY / Gopher on the new
+  firmware. A cover fetch that fails keeps the placeholder for that track (as before).
 
 ## Open
 

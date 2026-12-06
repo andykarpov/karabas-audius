@@ -64,6 +64,8 @@ the Korochinskiy firmware shipped in karabas-go `firmware/esp32-s3`). The plan, 
   `dlcache.c` (the kept DL parts) never swaps a frame with a fault. `video.c` checks the video
   registers each second; F5 restarts the picture.
 - Long waits call `ft_busy()` (the spinner, REG_MACRO_0/1).
+- No `__critical` (SDCC saves IFF by LD A,I: an interrupt during it leaves them off for good, the
+  frames stop): IRQ_OFF / IRQ_ON of `src/ts.h`; `tests/test_irq.py` checks it.
 - Board checks: `AUDIUS.SPG` on SD2 by `kg_board.py sd --sd2`, run from WC (hwq ticket).
 
 ## Rules
