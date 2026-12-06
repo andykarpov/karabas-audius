@@ -136,7 +136,7 @@ static uint16_t idle;                 // frames since the cursor moved
 static zf_info_t esp;
 static zf_audio_t au;
 static char ip[16];
-static char t1[128], t2[128], t3[64], line[96];
+static char t1[128], t2[128], t3[64], line[96];   // line: the debug line, 93 at most
 static char url_buf[300];
 #ifdef TEST_JSON
 static uint8_t fake_play, no_cover;
@@ -301,7 +301,7 @@ static void end(void)
     p = fmt_str(p, "/");
     p = fmt_hex8(p, cov_status);
     p = fmt_str(p, " ");
-    p = fmt_str(p, cov_host);
+    p = fmt_ascii(p, cov_host, 20);    // a long mirror name overran line[]
     p = fmt_str(p, " au ");
     p = fmt_u32(p, au.state);
     p = fmt_str(p, " f#");
