@@ -17,6 +17,7 @@
 
 uint8_t spi_guard;
 handoff_diag_t handoff_diag;
+volatile uint8_t irq_on;          // IRQ_START has run (ts.h)
 #ifdef AUDIO_FPGA_ONLY
 #if !defined(AUDIO_BUS_DIAG) || !defined(FT_FIFO_VERIFY)
 #error AUDIO_FPGA_ONLY requires the sticky diagnostic and FIFO verification
@@ -166,11 +167,13 @@ static void read_slice(uint32_t a, uint8_t *p, uint16_t n)
   SPI_CTRL = SPI_OFF;
 }
 
-// SDCC saves/restores the caller's IFF state. No FIFO polling, UART or banked
+// Interrupts off (IRQ_OFF / IRQ_ON of ts.h, not __critical). No FIFO polling, UART or banked
 // code here: the entire CS/header/dummy/payload/CS interval is <=16 bytes.
-static void read_slice_atomic(uint32_t a, uint8_t *p, uint16_t n) __critical
+static void read_slice_atomic(uint32_t a, uint8_t *p, uint16_t n)
 {
+  IRQ_OFF();
   read_slice(a, p, n);
+  IRQ_ON();
 }
 #endif
 
@@ -208,7 +211,7 @@ uint32_t ft_rd32(uint32_t a) { ft_rdmem(a, hdr, 4); return *(uint32_t *)hdr; }
 static uint8_t wait_ticks(uint8_t n)
 {
   uint16_t t, budget;
-  __asm__("ei");
+  IRQ_START();
   while (n--) {
     t = ticks;
     budget = 0xFFFF;

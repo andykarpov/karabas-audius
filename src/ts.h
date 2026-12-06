@@ -46,5 +46,13 @@ __sfr __at(0x57) SPI_DATA;
 #define BIG_PAGES     8
 
 extern volatile uint16_t ticks;   // frames since start (IM 1 handler of crt0.s)
+// Interrupts are on from the first EI on (IRQ_START), never off for long. A short atomic part
+// uses IRQ_OFF / IRQ_ON, not __critical: SDCC saves IFF by LD A,I, and a frame interrupt taken
+// during it reads as "off" (the NMOS Z80 flaw, T80 too): the part ended without EI and the
+// frames stopped for good (ticks frozen: every timeout of wait() fell to its loop budget).
+extern volatile uint8_t irq_on;
+#define IRQ_START() do { irq_on = 1; __asm__("ei"); } while (0)
+#define IRQ_OFF() __asm__("di")
+#define IRQ_ON() do { if (irq_on) __asm__("ei"); } while (0)
 extern volatile uint8_t page3;    // the shadow of Page3
 #define PAGE3(p) do { page3 = (p); TS_PAGE3 = page3; } while (0)

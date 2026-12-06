@@ -219,6 +219,8 @@ class Tests(unittest.TestCase):
                 for i,v in enumerate(data): b.mem[address+i]=v
                 c._Z80State__iff1[0]=c._Z80State__iff2[0]=enabled
                 c._Z80State__int_disabled[0]=0
+                # IRQ_ON of ts.h: EI only once IRQ_START ran (irq_on), never by LD A,I
+                c.set_memory_block(base.SYMS['_irq_on'],bytes([enabled]))
                 c.set_memory_block(dest-1,bytes([0xA5])*(size+2))
                 c.pc=base.SYMS['_ft_rdmem']; c.sp=0x3F00
                 c.set_memory_block(c.sp,base.STOP.to_bytes(2,'little')+

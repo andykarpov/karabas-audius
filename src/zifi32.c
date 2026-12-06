@@ -180,7 +180,7 @@ uint8_t zf_asset_cover(uint8_t h, uint32_t size) BANKED
   return ZF_ERROR;
 }
 #else
-static void direct_grant(uint32_t generation) __critical
+static void direct_grant(uint32_t generation)
 {
   uint8_t i;
   uint8_t b[11];
@@ -190,6 +190,7 @@ static void direct_grant(uint32_t generation) __critical
   memcpy(b + 7, &generation, 4);
   // Exactly as in Doom: F2 remains selected until the one port write which
   // both terminates the command and releases the FPGA SPI drivers.
+  IRQ_OFF();
   SPI_CTRL = CS_ON;
   SPI_DATA = C_WR_REGS;
   SPI_DATA = R_COMMAND;
@@ -197,6 +198,7 @@ static void direct_grant(uint32_t generation) __critical
   for (i = 0; i != sizeof b; ++i) SPI_DATA = b[i];
   spi_guard = SPI_GRANTED;
   SPI_CTRL = 0x82;                    // atomically release Z-controller SPI
+  IRQ_ON();
 }
 
 static void no_grant(int32_t rc)

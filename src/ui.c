@@ -1347,7 +1347,7 @@ void ui_main(void) BANKED
   video_init();
   video_assets();
   TS_VCONFIG = VID_FT;
-  __asm__("ei");
+  IRQ_START();
   state = ST_LOADING;
   wait_draw();
 #ifdef TEST_JSON
