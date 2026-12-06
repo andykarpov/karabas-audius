@@ -43,7 +43,8 @@ track (403 / 404 / 410 there = the original once more); LENGTH 0x31, POS 0x35, f
 Watch the app size (1,893,424 B of 0x1F0000).
 
 The release 2026.12.06-ft of Korochinskiy (his `main` 828aa37, built by his `tools/build_release.py`;
-karabas-go ships our build of it: the same code, 1,887,200 B): our PRs #1-#8 merged, the code of #9
+karabas-go ships our build of it: the same code, 1,887,200 B): our PRs #1-#8 merged (#1 by hand,
+a140460), the code of #9
 (still open), and his own: AUDIO_GET_VIS during an HTTP_GET (a write of the command byte alone; the
 ISR answers into the VIS registers and leaves STATUS, admitted only while `active_command` is
 HTTP_GET and STATUS is BUSY), `ElfServices::ft_ramg_write` (an ELF writes RAM_G over the bus handed
@@ -264,14 +265,18 @@ sent during a GET is run and its STATUS replaces the GET's (1.4.0 said "dropped"
   sideband only while STATUS is still BUSY (a GET that just failed would otherwise read READY: a few
   microseconds remain), `make ztest`. His SPG is rebuilt from the sources byte for byte (but the build
   time). unreal-ng faults its coprocessor on custom-font text (1.4.0 too: 25 -> 42 faults in the play
-  test) and the release then never swaps a frame: the emulator shows the first screens only; with
-  `REL_FLAGS=` the old path runs as in 1.4.0 (24 draws in 10 s both). Board check needed: Mini G
+  test) and `dlcache.c` never swaps a frame with a fault (whatever the flags): the emulator shows the
+  first screens only (the list before Enter; `dbg_draws` goes on, 24 in 10 s as 1.4.0, but no frame
+  is shown; swapped anyway, the rest of a faulted frame is garbage). Board check needed: Mini G
   (TS-Conf core with the ESP_CS latch, 26112601 or newer), covers, the bars during a GET, draws a
   second (D) against 29, the older firmware path.
 
 ## Open
 
 - After an ESP restart (F12) the cover ELF is gone and the covers fail until the SPG starts again.
+- A cover the ESP took (status 6) but could not write (a nonzero result after the ACK) still leaves
+  `handoff_diag.result` set: the next FIFO fault then releases the bus for good (his policy; a refused
+  cover before the grant no longer does, `test_refused_cover_keeps_fifo_recovery`).
 - A deterministic coprocessor fault (none known on the real FT812) would keep the release redrawing
   once a second with the keys waiting.
 - 320 kbit/s on a weak Wi-Fi (the bench radio dipped to 5..8 KB/s, 40 KB/s needed; HTTP_GET ran at

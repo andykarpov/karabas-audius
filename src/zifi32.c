@@ -199,6 +199,14 @@ static void direct_grant(uint32_t generation) __critical
   SPI_CTRL = 0x82;                    // atomically release Z-controller SPI
 }
 
+static void no_grant(int32_t rc)
+{
+  (void)rc;                        // not kept in result: fifo_local() reads any nonzero one as a failed handoff
+  --handoff_diag.calls;
+  handoff_diag.result = 0;
+  handoff_diag.phase = 4;
+}
+
 static uint8_t handoff_timeout(void)
 {
   /* Do NOT claim #02, delete the object, reset FT or start another ESP
@@ -266,12 +274,15 @@ uint8_t zf_asset_cover(uint8_t jpeg_handle, uint32_t jpeg_size) BANKED
   budget = 0x200000UL;
   do {
     s = rd8(R_STATUS);
-    if (s & 0x80) { handoff_diag.result = s; video_handoff(); return result(s); }
+    /* An error or READY before status 6: the ESP never asked for the bus (a rejected or cut JPEG,
+     * not 480x480, the ELF gone after an ESP restart). The bus never left the Z80, so the call is
+     * not an open handoff: fifo_local() (video.c) must still allow the FIFO recovery, else the
+     * next FIFO fault or F5 released the bus for good (SPI_FROZEN). */
+    if (s & 0x80) { no_grant(s); video_handoff(); return result(s); }
     /* A rejected / malformed JPEG returns without ever asking for SPI.
      * READY is final too; do not wait ten seconds for a nonexistent grant. */
     if (s == S_READY) {
-      handoff_diag.result = (int32_t)rd32(R_RETVAL);
-      handoff_diag.phase = 4;
+      no_grant((int32_t)rd32(R_RETVAL));
       handoff_diag.elapsed = ticks - handoff_diag.started;
       video_handoff();
       return ZF_ERROR;
@@ -403,7 +414,6 @@ uint8_t zf_detect(zf_info_t *info) BANKED
     if (wait(50, 0xFF) >= W_TIMEOUT) return 0;
   }
   if (run(CMD_GET_VER, 50)) return 0;
-  fw_new = !run(CMD_VFS_STATE, 50);
   rd(R_STR, b, 6);
   info->api = b[0];
   info->feat = b[1] | (uint16_t)b[2] << 8;
@@ -416,6 +426,8 @@ uint8_t zf_detect(zf_info_t *info) BANKED
     rd(R_STRDATA, (uint8_t *)info->build, n);
     info->build[n] = 0;
   }
+  // last: its DATA_SIZE (0x03..0x06) is where GET_VER and GET_INFO_STR answered
+  fw_new = !run(CMD_VFS_STATE, 50);
   return 1;
 }
 

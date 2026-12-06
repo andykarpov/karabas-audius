@@ -80,6 +80,26 @@ class Tests(unittest.TestCase):
         self.assertFalse(b.grants)
         self.assertEqual(len(b.writes), before)
 
+    def test_refused_cover_keeps_fifo_recovery(self):
+        # The ESP refuses the JPEG before it asks for the bus (READY + 0x106, or an error status):
+        # the bus never left the Z80, so a later FIFO fault is still repaired locally, not frozen.
+        class ErrorBoard(loop.Board):
+            def output(self, port, value):
+                d6 = (port & 255 == 0x77 and self.ctrl == 0x13 and value != 0x13
+                      and self.tx[:2] == [1, 0] and self.tx[3] == 0xD6)
+                super().output(port, value)
+                if d6: self.esp[1] = 0x85
+        jpeg = loop.Board().ready(); jpeg.mode = 'jpeg'
+        for b in (jpeg, ErrorBoard().ready()):
+            self.assertEqual(b.cover(), 1)
+            self.assertFalse(b.grants)
+            b.fault()
+            self.assertEqual(b.value('_spi_guard', 1), 3)
+            self.assertEqual(b.begin(), 1)
+            self.assertEqual(b.call('_video_fifo_finish', b.fresh_frame()), 1)
+            self.assertEqual(b.value('_spi_guard', 1), 0)
+            self.assertNotIn(0x82, b.controls)
+
     def test_autostart_no_remote_uart_or_diagnostic_reads(self):
         b = Board().ready()
         self.assertEqual(b.value('_video_hold', 1), 0)

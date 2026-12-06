@@ -18,8 +18,9 @@ the Korochinskiy firmware shipped in karabas-go `firmware/esp32-s3`). The plan, 
   of the FT812 / ESP); `make emu` = the spg in unreal-ng TSL-VDAC2, headless (emu-shot) ->
   `build/emu.png`; `tools/emu_dbg.py` = the same plus WebAPI calls (`get:/registers`,
   `get:/memory/read/<addr>?length=n`) for debugging. unreal-ng faults its coprocessor on most frames
-  with custom-font text: the release never shows a frame with a fault and draws again, so in the
-  emulator it stays on the first screens (`REL_FLAGS=` builds the old tolerant path for UI frames).
+  with custom-font text (1.4.0 too) and `dlcache.c` never swaps a frame with a fault (any flags), so
+  since 1.5.0 the emulator shows the first screens only (the list, before Enter); swapping such frames
+  anyway shows garbage. UI frames are checked on the board until unreal-ng is fixed.
 - `res/AUDIUS.ELF`: the cover ELF of the ESP (`esp-asset/`), kept built; `make elf ESP_TC=...` needs
   Xtensa GCC 14.2.0 (the same bytes, sha a728fb61; 15.2 of IDF 6.1 gives another module).
 - Memory map (`src/bank.h`, `src/crt0.s`, from karabas-gopher): window 0 = page #20: common code
