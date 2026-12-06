@@ -12,6 +12,7 @@
 // list), Enter = play, Tab = the other screen, Space = pause, S = stop, R = load again, T = the
 // period, A = the tracks of the artist, Esc = back; in the search field the letters type (Ins =
 // Russian / Latin). The player: Left / Right = 10 s back / on, Shift + Left / Right = a minute,
+// F5: diagnostic video rebuild without stopping ESP audio (RGB test frame, then UI).
 // Home = the start, Ctrl + Left / Right = the track before / after (a seek needs the ESP firmware
 // with AUDIO_URL_FILE; an older one plays by AUDIO_URL, the seek controls are grey).
 // make emujson (TEST_JSON): 1 loading, 2 no Wi-Fi settings, 3 network error, 4 no cover, 0 back,
@@ -29,6 +30,12 @@
 #include "vis.h"
 #include "seek.h"
 #include "ui.h"
+#include "video.h"
+#include "dlcache.h"
+#ifdef FULL_FT_TEST
+volatile uint8_t full_ft_stage, full_ft_result;
+volatile uint8_t full_ft_injected, full_ft_recovered;
+#endif
 
 // RAM_G: one cover, the 480x480 of the track played (Enter, or the next one of its list): the
 // playing screen at half size, the panel at 150. The rows have none and nothing is fetched while
@@ -36,7 +43,6 @@
 #define BIG_ADDR   0x00000UL      // 480x480 RGB565 (460800 bytes)
 #define FONT_ADDR  0x90000UL      // the fonts (res/font*.bin, about 300 KB)
 #define FONT14_ADDR 0x70800UL     // res/font14.bin (40 KB) after the cover
-#define DLC_ADDR   0xE0000UL      // the parts of display lists kept (dlc_begin), DLC_SIZE each, after the fonts
 #define PG_FONT16  0x80           // their SPG pages (Makefile)
 #define PG_FONT20  0x84
 #define PG_FONT28  0x89
@@ -139,6 +145,8 @@ uint8_t dbg_cover = 0xEE;            // the last net_cover result (emu_dbg)
 uint16_t dbg_dl, dbg_dl_max;         // REG_CMD_DL after the last frame, the most seen
 uint16_t dbg_draws;
 static uint8_t dbg_show;             // D: the debug line
+static uint8_t video_fault;
+static uint8_t draw_ok;
 
 // ---- drawing helpers
 
@@ -224,7 +232,7 @@ static void bar(int16_t x0, int16_t y, int16_t x1, uint8_t h, uint32_t done, uin
   if (x > x0 + h) rect(x0, y, x, y + h, h / 2, rgb);
 }
 
-static uint32_t frames(void) { return ft_rd32(FT_REG_FRAMES); }
+static uint32_t frames(void) { return ft_frames(); }
 
 static void spinner(int16_t cx, int16_t cy)
 {
@@ -265,6 +273,7 @@ static uint8_t big_here(uint16_t r) { return big_ok && big_of == r; }
 
 static void begin(void)
 {
+  dlc_frame_begin(); draw_ok = 0;
   ft_spin_off();                      // spinner() turns it on again in a frame that has one
   ft_c(CMD_DLSTART);
   ft_c(DL_CLEAR_COLOR_RGB(0x12, 0x14, 0x1F));
@@ -305,9 +314,7 @@ static void end(void)
     color(0xFFFF00UL);
     ft_text(4, 2, 26, 0, line);
   }
-  ft_c(DL_DISPLAY());
-  ft_c(CMD_SWAP);
-  ft_flush();
+  draw_ok = dlc_frame_end();
 }
 
 // ---- the views
@@ -328,58 +335,12 @@ static const char *const period_ru[3] = { "за неделю", "за месяц"
 static uint8_t is_list(void) { return view != V_GENRES; }
 #define REC(i) LIST_REC(list_cur, (i))
 
-// ---- parts of the display list kept in RAM_G: a part that does not change is drawn once (its
-// text costs the Z80 about 0.3 ms a character), copied from RAM_DL by the coprocessor and then
-// appended (CMD_APPEND) while its key stays the same
-#define DLC_N     5
-#define DLC_SIZE  0x1000
-enum { DLC_HEADER, DLC_TRACK, DLC_CONTROLS, DLC_BOTTOM, DLC_VIS };
-static uint16_t dlc_key[DLC_N], dlc_len[DLC_N], dlc_start;
-static uint8_t dlc_faults;
+// Cache keys; transaction/epoch handling lives in dlcache.c.
 static uint16_t hk;
 
 static void hk_b(uint8_t b) { hk = ((hk << 1) | (hk >> 15)) ^ b; }
 static void hk_w(uint16_t w) { hk_b((uint8_t)w); hk_b(w >> 8); }
 static void hk_s(const char *s, uint8_t n) { while (n-- && *s) hk_b((uint8_t)*s++); }
-
-static uint8_t dlc_wait(uint16_t *dl)    // REG_CMD_DL once the coprocessor has run what was sent
-{
-  uint8_t faults = ft_faults;
-  ft_flush();
-  while (!ft_idle()) ;
-  if (ft_faults != faults) return 0;
-  *dl = ft_rd16(FT_REG_CMD_DL);
-  return 1;
-}
-
-// 1: draw the part now (between dlc_begin and dlc_end); 0: it was appended
-static uint8_t dlc_begin(uint8_t i, uint16_t key)
-{
-  if (dlc_len[i] && dlc_key[i] == key) {
-    ft_cmd(CMD_APPEND);
-    ft_c(DLC_ADDR + (uint32_t)i * DLC_SIZE);
-    ft_c(dlc_len[i]);
-    return 0;
-  }
-  dlc_len[i] = 0;
-  dlc_key[i] = key;
-  if (!dlc_wait(&dlc_start)) return 1;
-  dlc_faults = ft_faults;
-  return 1;
-}
-
-static void dlc_end(uint8_t i)
-{
-  uint16_t dl, n;
-  if (!dlc_wait(&dl)) { dlc_len[i] = 0; return; }
-  n = dl - dlc_start;
-  if (!n || n > DLC_SIZE || ft_faults != dlc_faults) return;
-  ft_cmd(CMD_MEMCPY);
-  ft_c(DLC_ADDR + (uint32_t)i * DLC_SIZE);
-  ft_c(FT_RAM_DL + dlc_start);
-  ft_c(n);
-  dlc_len[i] = n;
-}
 
 static void header(void)
 {
@@ -732,9 +693,7 @@ static void vis_job(void)
     if (vis_live) { vis_live = 0; vis_clear(&vis); }
     return;
   }
-  if (zf_busy()) {                   // no levels while a GET runs (the ESP drops commands):
-    memset(vis_raw, 0, VIS_BANDS);     // the bars fall as in silence, rise again after it
-  } else if (zf_audio_vis(vis_raw) != ZF_OK) {
+  if (zf_audio_vis(vis_raw) != ZF_OK) {
     if (zf_last_status() == ZF_ERR_INV_COMMAND) vis_none = 1;
     return;
   }
@@ -868,7 +827,10 @@ static void connect(void)
     wait_draw();
     zf_join(wcfg.ssid, wcfg.pass);
     for (i = 0; i < 20 && (ns = zf_netstate()) != 2; i++)
-      for (t = frames(); frames() - t < 60; ) { ft_busy(); __asm__("halt"); }
+      for (t = frames(); frames() - t < 60; ) {
+        ft_busy();
+        if (!ft_wait_frame(frames())) { video_fault = VIDEO_STALLED; return; }
+      }
   }
   ip[0] = 0;
   if (ns == 2) zf_own_ip(ip);
@@ -975,7 +937,7 @@ static void gmove(int16_t d)
 static void try_source(void)
 {
   const char *u;
-  uint8_t r;
+  uint8_t r, st;
   while ((u = net_source(psrc)) != 0) {
     psrc++;
     // a file with ranges; an older firmware has the radio path only (no seek, no end)
@@ -984,6 +946,11 @@ static void try_source(void)
     pfile = !no_file_cmd;
     if (r && no_file_cmd) r = zf_audio_url(u);
     if (!r) { pstate = P_CONNECT; pt0 = frames(); return; }
+    // Keep the actual ESP/protocol failure.  Previously pfail stayed zero
+    // when every signed URL was rejected, so the UI misleadingly printed
+    // "no stream #00" and hid errors such as an unsupported audio command.
+    st = zf_last_status();
+    pfail = st ? st : r;
     net_source_result(psrc - 1, 0);
   }
   zf_audio_stop();
@@ -1201,6 +1168,7 @@ static void key(uint16_t k)
   case K_F1: tab = TAB_TREND; screen = SCR_BROWSE; show(L_TREND); return;
   case K_F1 + 1: tab = TAB_SEARCH; screen = SCR_BROWSE; if (!list_n[L_SEARCH]) sfocus = 1; show(L_SEARCH); return;
   case K_F1 + 2: tab = TAB_GENRE; screen = SCR_BROWSE; show(loaded_of[L_GENRE] ? L_GENRE : V_GENRES); return;
+  case K_F1 + 4: video_fault = VIDEO_MANUAL; return;
   case K_TAB: screen ^= 1; idle = 0; return;
   }
   if (screen == SCR_BROWSE && view == L_SEARCH && sfocus && state == ST_OK && field_key(k)) return;
@@ -1346,10 +1314,24 @@ static void net_sched(void)
 }
 #endif
 
+static void video_assets(void)
+{
+  font_load(FONT_XS, PG_FONT16, FONT_ADDR);
+  font_load(FONT_S, PG_FONT20, FONT_ADDR + 0x10000UL);
+  font_load(FONT_L, PG_FONT28, FONT_ADDR + 0x24000UL);
+  font_load(FONT_T, PG_FONT14, FONT14_ADDR);
+  dlc_reset();
+  forget_covers(); big_ok = 0;
+}
+
 void ui_main(void) BANKED
 {
   uint16_t k;
+  uint8_t restored;
   uint32_t seen, polled = 0;
+#ifdef FULL_FT_TEST
+  uint8_t full_ft_started = 0;
+#endif
   TS_BORDER = 0;
   kbd_init();
   forget_covers();
@@ -1357,28 +1339,102 @@ void ui_main(void) BANKED
     TS_BORDER = 2;               // no FT812: red border, stay on the Spectrum screen
     for (;;) __asm__("halt");
   }
-  font_load(FONT_XS, PG_FONT16, FONT_ADDR);
-  font_load(FONT_S, PG_FONT20, FONT_ADDR + 0x10000UL);
-  font_load(FONT_L, PG_FONT28, FONT_ADDR + 0x24000UL);
-  font_load(FONT_T, PG_FONT14, FONT14_ADDR);
+  video_init();
+  video_assets();
   TS_VCONFIG = VID_FT;
   __asm__("ei");
   state = ST_LOADING;
   wait_draw();
 #ifdef TEST_JSON
   wifi_cfg_read();
+  if (zf_detect(&esp)) {
+#ifdef FULL_FT_TEST
+    full_ft_stage = 1;
+    full_ft_result = zf_asset_init();
+    if (!full_ft_result) {
+      full_ft_stage = 2;
+      full_ft_result = zf_asset_test_pages(0x72, 14423UL);
+      full_ft_stage = 3;
+    }
+#else
+    (void)zf_asset_init();
+#endif
+  }
   state = ST_OK;
   show(L_TREND);
 #else
   if (!zf_detect(&esp)) state = ST_NOESP;
   else {
+    // Probe the optional service: development firmware can provide it while
+    // retaining an older product version. Failure leaves the Z80 fallback.
+    (void)zf_asset_init();
     connect();
     if (state == ST_OK) show(L_TREND);
   }
 #endif
   seen = frames();
+#ifdef FT_FIFO_REPAIR
+  video_fifo_ready = 1;          // before this point faults must preserve startup evidence
+#endif
   for (;;) {
+#ifdef AUDIO_BUS_DIAG
+    video_audio = au.state; video_track = prec; video_cover = big_ok;
+#endif
+#ifdef FT_FIFO_REPAIR
+    if (video_fifo_state == 1) {
+#ifdef FT_FIFO_LOOP
+      (void)video_remote();     // P/S/R stay responsive during retry backoff
+#endif
+      if (video_fifo_begin()) {
+        // Coprocessor-only reset preserves the JPEG/fonts in RAM_G. Rebuild
+        // every UI cache fragment and font handle from a fresh CMD_DLSTART.
+        dlc_reset();
+        draw();
+        if (video_fifo_finish(draw_ok)) {
+          video_fault = 0;
+          seen = frames(); polled = seen; vis_f = seen;
+          TS_BORDER = 0;
+        }
+      }
+      continue;
+    }
+#endif
+    if (video_bus_hold()) {
+#ifdef AUDIO_BUS_DIAG
+      (void)video_remote();
+#endif
+      continue;
+    }
+#ifdef AUDIO_BUS_DIAG
+    k = video_remote();
+    if (video_hold) continue;
+    if (k == 'A' && state == ST_OK && track_count) key(K_ENTER);
+    if (k == 'N' && has_next()) switch_to(prec + 1);
+    if (k == 'J' && prec != 0xFFFF) { big_of = 0xFFFF; big_ok = 0; }
+#endif
+    if (!video_fault) video_fault = video_check();
+    if (video_fault) {
+      restored = video_restore(video_fault);
+      if (!restored) { TS_BORDER = 2; continue; }
+      if (restored == VIDEO_RESTORED) {
+        video_assets();
+        draw();
+        if (!video_ui_ready(draw_ok)) { video_fault = VIDEO_CONTENT; TS_BORDER = 2; continue; }
+        TS_BORDER = 0; TS_VCONFIG = VID_FT;
+      }
+      video_fault = 0;
+      seen = frames(); polled = seen; vis_f = seen;
+#ifdef FULL_FT_TEST
+      if (full_ft_injected) full_ft_recovered = 1;
+#endif
+    }
+#ifdef FULL_FT_TEST
+    if (!full_ft_started && track_count) {
+      full_ft_started = 1; play(0); screen = SCR_PLAYING; idle = 0;
+    }
+#endif
     while ((k = kbd_get()) != K_NONE) key(k);
+    if (video_fault) continue;     // F5 / a failure inside a key handler: recover before other jobs
     if (seek_wait && !--seek_wait) do_seek();
 #ifdef TEST_JSON
     if (switch_wait && !--switch_wait) play_net();
@@ -1401,8 +1457,19 @@ void ui_main(void) BANKED
       dbg_draws++;
       draw();
     }
+#ifdef FT_FIFO_REPAIR
+    if (video_fifo_state) continue; // unwind to repair before more SPI/UI scheduling
+#endif
     ft_busy();
-    while (frames() == seen) __asm__("halt");
+#ifdef FULL_FT_TEST
+    // Test build only: lose the actual FT pixel clock after normal JPEG/UI work.
+    // The full emulator test requires a fresh JPEG handoff after this recovery.
+    if (full_ft_started && dbg_draws >= 10 && !full_ft_injected) {
+      full_ft_injected = 1;
+      ft_wr8(FT_REG_PCLK, 0);
+    }
+#endif
+    if (!ft_wait_frame(seen)) video_fault = VIDEO_STALLED;
     seen = frames();
   }
 }

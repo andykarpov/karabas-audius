@@ -5,6 +5,7 @@
 #include <stdint.h>
 #include "fatfs/ff.h"
 #include "fatfs/diskio.h"
+#include "spi_guard.h"
 
 __sfr __at(0x57) SD_DAT;
 __sfr __at(0x77) SD_CFG;
@@ -77,14 +78,14 @@ static uint8_t cmd(uint8_t c, uint32_t arg)
 
 DSTATUS disk_status(BYTE drv)
 {
-  return drv ? STA_NOINIT : sd_stat;
+  return drv || spi_guard ? STA_NOINIT : sd_stat;
 }
 
 DSTATUS disk_initialize(BYTE drv)
 {
   uint8_t n, ocr[4], ty = 0;
   uint16_t t;
-  if (drv) return STA_NOINIT;
+  if (drv || spi_guard) return STA_NOINIT;
   CS_OFF();
   for (n = 10; n; n--) (void)SD_DAT;       // 80 clocks with CS high
   if (cmd(0, 0) == 1) {
@@ -114,6 +115,7 @@ DRESULT disk_read(BYTE drv, BYTE *buf, LBA_t sector, UINT count)
   uint16_t t;
   uint8_t r;
   if (drv || !count) return RES_PARERR;
+  if (spi_guard) return RES_NOTRDY;
   if (sd_stat & STA_NOINIT) return RES_NOTRDY;
   if (sd_type != 2) sector *= 512;
   while (count) {
@@ -135,6 +137,7 @@ DRESULT disk_ioctl(BYTE drv, BYTE c, void *buf)
 {
   (void)buf;
   if (drv) return RES_PARERR;
+  if (spi_guard) return RES_NOTRDY;
   if (c == CTRL_SYNC) {
     uint8_t ok = select();
     deselect();

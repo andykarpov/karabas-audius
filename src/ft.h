@@ -103,6 +103,20 @@ void spi_out(const uint8_t *p, uint16_t n);   // crt0.s
 void spi_in(uint8_t *p, uint16_t n);
 
 uint8_t ft_init(uint8_t mode);   // 1 if the FT812 answered (REG_ID); the picture is not switched on
+uint32_t ft_frames(void);        // monotonic UI time, retained across a video restart
+uint8_t ft_wait_frame(uint32_t previous); // bounded even without FT scanout / interrupts
+// Last rejected/rebased frame sample; retained until the next anomaly, not overwritten by logs.
+typedef struct {
+  uint32_t base, first, second;
+  uint16_t tick, rejects, rebases;
+  uint8_t kind;                  // 1: inconsistent/unavailable read, 2: confirmed new baseline
+} ft_frame_diag_t;
+extern ft_frame_diag_t ft_frame_diag;
+typedef struct {
+  uint32_t address;
+  uint16_t size, tick, count;
+} ft_write_diag_t;
+extern ft_write_diag_t ft_write_diag; // last ZX memory write requested, not proof of wire contents
 void ft_wr8(uint32_t a, uint8_t v);
 void ft_wr16(uint32_t a, uint16_t v);
 void ft_wr32(uint32_t a, uint32_t v);
@@ -111,6 +125,14 @@ uint16_t ft_rd16(uint32_t a);
 uint32_t ft_rd32(uint32_t a);
 void ft_wrmem(uint32_t a, const void *p, uint16_t n);
 void ft_rdmem(uint32_t a, void *p, uint16_t n);
+#ifdef FT_FIFO_REPAIR
+uint8_t ft_fifo_restart(void); // UI repair only; verified copro reset, no clock/RAM_G reset
+#endif
+#ifdef FT_READ_AB
+// Diagnostic only: bit0 = paced IN, bit1 = preserve/disable IRQ per <=16-byte slice.
+extern uint8_t ft_read_mode, ft_read_configured; // configured: 0=none, 1=selected, 2=started
+extern uint32_t ft_read_transactions, ft_read_bytes;
+#endif
 
 // coprocessor list: words are collected in RAM and sent by ft_flush (also when the list is full)
 void ft_c(uint32_t w);                          // a word: a display list command or a parameter

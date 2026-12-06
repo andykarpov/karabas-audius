@@ -14,7 +14,8 @@ __sfr __banked __at(0x21AF) TS_MEMCONFIG;
 __sfr __banked __at(0x2AAF) TS_INTMASK;
 
 // VConfig bit 2: the picture of the FT812 instead of the TS-Conf video (VDAC2; video_top.v vconf[2],
-// on the Karabas the HDMI / VGA mux of the FT812); the frame interrupt then comes from the FT812 frame
+// on the Karabas the HDMI / VGA mux of the FT812). In the VDAC2 RTL the FT INT
+// replaces the LINE interrupt; IntMask=1 still selects the independent TS frame.
 #define VID_FT        0x04
 #define VID_NOGFX     0x20
 
@@ -36,6 +37,7 @@ __sfr __at(0x57) SPI_DATA;
 #define TRACK_PAGES   4
 #define LISTS         4       // trending, search, genre, artist (net.h)
 #define PG_HOSTS      0x48    // the host table (hosts.c)
+#define PG_ASSET_ELF  0x50    // size + AUDIUS.ELF, uploaded once before this page is reused
 // #A0: the record of a track that plays while its list is fetched again (ui.c, record LISTS * 128)
 #define PG_THUMB      0xA1    // THUMB_SLOTS pages: the cache of the 150x150 JPEGs (net.c), one each
 #define THUMB_SLOTS   31

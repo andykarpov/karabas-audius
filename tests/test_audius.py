@@ -121,7 +121,8 @@ def expected_stream(data):
 def run_dump(path, seed, stream=False):
     out = subprocess.run([DUMP, path, str(seed)] + (['s'] if stream else []), capture_output=True,
                          check=True).stdout.decode()
-    lines = out.rstrip('\n').split('\n')
+    # The host helper is also built on Windows, where stdout uses CRLF.
+    lines = out.splitlines()
     return lines[:-1], lines[-1]
 
 

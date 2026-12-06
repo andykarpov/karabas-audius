@@ -1,5 +1,5 @@
-# karabas-audius: TS-Conf .spg (SDCC 4.2, sdasz80) + host tests.
-#   make            build/audius.spg
+# karabas_audius: TS-Conf .spg (SDCC 4.2, sdasz80) + host tests.
+#   make            build/release/karabas_audius.spg (verified FIFO recovery, no UART)
 #   make test       host tests (seconds)
 #   make emu        build/emu.png: the spg in unreal-ng TS-Conf + VDAC2, headless (emu-shot)
 #   make emujson    the parser on the Z80 in unreal-ng: a JSON (JSON=file, default a synthetic one)
@@ -8,6 +8,7 @@ SDCC    ?= sdcc
 SDAS    ?= sdasz80
 PY      ?= python3 -I
 HOSTCC  ?= gcc
+ESP_TC  ?=
 VERSION := $(shell cat VERSION)
 B       ?= build
 CFLAGS  := -mz80 --std-sdcc11 --opt-code-size -Isrc -DAPP_VERSION=\"$(VERSION)\" $(EXTRA)
@@ -15,9 +16,9 @@ LDFLAGS := -mz80 --no-std-crt0 --code-loc 0x0100 --data-loc 0x2000 -Wl-b_BANK1=0
 
 # Memory map in src/bank.h: common code in window 0, banks of 32 KB at #4000-#BFFF.
 COMMON  := main.c ft.c fmt.c store.c
-BANK1   := kbd.c kbd_hw.c ui.c font.c cp.c seek.c vis.c
+BANK1   := kbd.c kbd_hw.c ui.c font.c cp.c seek.c vis.c dlcache.c
 BANK2   := zifi32.c net.c json.c audius.c hosts.c
-BANK3   := sd.c config.c ini.c fatfs/ff.c
+BANK3   := sd.c config.c ini.c video.c fatfs/ff.c
 SRCS    := $(COMMON) $(BANK1) $(BANK2) $(BANK3)
 OBJS    := $(addprefix $(B)/,$(SRCS:.c=.rel))
 $(addprefix $(B)/,$(BANK1:.c=.rel)): BANKFLAGS = --codeseg BANK1 --constseg BANK1
@@ -25,10 +26,11 @@ $(addprefix $(B)/,$(BANK2:.c=.rel)): BANKFLAGS = --codeseg BANK2 --constseg BANK
 $(addprefix $(B)/,$(BANK3:.c=.rel)): BANKFLAGS = --codeseg BANK3 --constseg BANK3
 # the parser runs over every byte of a response: speed over size
 $(B)/json.rel $(B)/audius.rel: BANKFLAGS += --opt-code-speed
-HOST_TESTS := kbd fmt ini cp hosts seek vis
+HOST_TESTS := kbd fmt ini cp hosts seek vis dlcache
 EMU_SD  ?= $(HOME)/.local/share/emu-shot/tsconf-sd.img
 
-all: $(B)/audius.spg
+all:
+	$(PY) tools/build.py --out $(B)/release $(if $(ESP_TC),--esp-bin "$(ESP_TC)")
 
 $(B):
 	mkdir -p $(B)
@@ -65,8 +67,12 @@ $(B)/audius.spg: VERSION $(B)/pages.stamp tools/mkspg.py $(JSONSTAMP) $(B)/res.s
 	     p=$${f##*/page}; echo --block 0x$${p%.bin}:$$f; done)
 
 # the resources in their pages (src/main.c PG_*): the fonts (res/*.bin, `make fonts`)
-$(B)/res.stamp: res/font14.bin res/font16.bin res/font20.bin res/font28.bin tools/mkpages.py | $(B)
+$(B)/esp-asset/AUDIUS.ELF: esp-asset/asset.c esp-asset/elf_services.h esp-asset/tjpgd_rom.h esp-asset/module.ld tools/build_elf.py | $(B)
+	$(PY) tools/build_elf.py --out $(B)/esp-asset $(if $(ESP_TC),--esp-bin "$(ESP_TC)")
+
+$(B)/res.stamp: res/font14.bin res/font16.bin res/font20.bin res/font28.bin $(B)/esp-asset/AUDIUS.ELF tools/mkpages.py | $(B)
 	rm -rf $(B)/res
+	$(PY) tools/mkpages.py $(B)/res 50 $(B)/esp-asset/AUDIUS.ELF
 	$(PY) tools/mkpages.py $(B)/res 80 res/font16.bin
 	$(PY) tools/mkpages.py $(B)/res 84 res/font20.bin
 	$(PY) tools/mkpages.py $(B)/res 89 res/font28.bin
