@@ -688,12 +688,17 @@ static void vis_draw(void)
 // once a frame: the levels while the playing screen shows the track that plays
 static void vis_job(void)
 {
-  uint8_t n;
+  uint8_t n, r;
   if (screen != SCR_PLAYING || prec == 0xFFFF || shown_rec() != prec || pstate != P_PLAY || vis_none) {
     if (vis_live) { vis_live = 0; vis_clear(&vis); }
     return;
   }
-  if (zf_audio_vis(vis_raw) != ZF_OK) {
+  if ((r = zf_audio_vis(vis_raw)) == ZF_BUSY) {
+    if (zf_vis_sideband()) return;     // the GET has just ended: the next poll has levels
+    // a GET runs and the firmware takes no AUDIO_GET_VIS then (older than 2026.12.06-ft): the bars
+    // fall as in silence, rise again after it
+    memset(vis_raw, 0, VIS_BANDS);
+  } else if (r != ZF_OK) {
     if (zf_last_status() == ZF_ERR_INV_COMMAND) vis_none = 1;
     return;
   }

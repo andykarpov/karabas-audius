@@ -33,6 +33,7 @@
 
 #define CMD_GET_INFO_STR 0x01
 #define CMD_GET_VER      0x02
+#define CMD_VFS_STATE    0x2E   // new in the firmware 2026.12.06-ft: the probe of it (fw_new)
 #define CMD_NETSTATE     0x11
 #define CMD_AP_NAME      0x13
 #define CMD_AP_PWD       0x14
@@ -68,6 +69,12 @@
 
 static uint8_t last_status;
 static uint8_t asset_lib, asset_ok;
+// the firmware 2026.12.06-ft (Korochinskiy) or newer: AUDIO_GET_VIS as a sideband during a GET and
+// ft_ramg_write for the cover ELF. Its API / feature versions are those of the older one: it is
+// known by VFS_SERVER_STATE (0x2E), which it answers READY and an older one ESP_ERR_INV_COMMAND.
+// An older firmware runs a command sent during a GET (set_status(BUSY) frees its gate) and its
+// STATUS takes the place of the one of the GET; the ELF loads there but can not write RAM_G.
+static uint8_t fw_new;
 static uint8_t wait(uint16_t timeout, uint8_t also);
 static uint8_t result(uint8_t s);
 static uint8_t run(uint8_t c, uint16_t timeout);
@@ -213,6 +220,7 @@ uint8_t zf_asset_init(void) BANKED
   uint32_t size, off;
   uint16_t at, n;
   guard(); asset_ok = 0;
+  if (!fw_new) return ZF_ERROR;    // the covers stay on the Z80 path (CMD_LOADIMAGE)
   PAGE3(pg); size = *(uint32_t *)WIN3;
   if (!size || size > 0x10000UL) return ZF_ERROR;
   if ((r = make_obj(size, OBJ_ELF, &h))) return r;
@@ -353,8 +361,9 @@ static uint8_t run(uint8_t c, uint16_t timeout)
 
 uint8_t zf_last_status(void) BANKED { return last_status; }
 
-// ---- HTTP_GET in the background. While a command runs the firmware drops every other one (only
-// BREAK is looked at, and it does not stop a GET), and the GET answers in R_HANDLE / R_SIZE: so
+// ---- HTTP_GET in the background. While a GET runs the firmware runs another command too (its
+// set_status(BUSY) frees the gate) and that one's STATUS hides the GET's; BREAK does not stop a GET,
+// and the GET answers in R_HANDLE / R_SIZE: so
 // one GET at a time, and every other call first waits for it (guard) and keeps its answer for
 // zf_get_poll. The channel is free only when STATUS has left BUSY, whatever the Z80 gave up.
 static uint8_t g_busy;             // a GET runs
@@ -381,6 +390,7 @@ static void guard(void)
 }
 
 uint8_t zf_busy(void) BANKED { return g_busy; }
+uint8_t zf_vis_sideband(void) BANKED { return fw_new; }
 
 uint8_t zf_detect(zf_info_t *info) BANKED
 {
@@ -393,6 +403,7 @@ uint8_t zf_detect(zf_info_t *info) BANKED
     if (wait(50, 0xFF) >= W_TIMEOUT) return 0;
   }
   if (run(CMD_GET_VER, 50)) return 0;
+  fw_new = !run(CMD_VFS_STATE, 50);
   rd(R_STR, b, 6);
   info->api = b[0];
   info->feat = b[1] | (uint16_t)b[2] << 8;
@@ -558,6 +569,12 @@ uint8_t zf_audio_vis(uint8_t *lv) BANKED
 {
   uint8_t c = CMD_AUDIO_VIS, s;
   if (g_busy) {
+    // an older firmware would run it and its STATUS would take the place of the GET's
+    if (!fw_new) return ZF_BUSY;
+    // the GET has ended (STATUS left BUSY): the firmware would run 0x9B as a command and its READY
+    // would hide an error of the GET; zf_get_poll takes that STATUS first. A GET that ends between
+    // this read and the write below still can (a few microseconds).
+    if (rd8(R_STATUS) != S_BUSY) return ZF_BUSY;
     // Sideband AUDIO_GET_VIS: write only COMMAND.  Writing STATUS=IDLE here
     // would hide the HTTP command's BUSY state and corrupt its completion.
     // The ESP command ISR has committed the snapshot when this SPI write
