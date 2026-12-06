@@ -18,6 +18,7 @@ def main():
     ap.add_argument('--mode', choices=('release', 'diag', 'fullft', 'normal'), default='diag')
     ap.add_argument('--sdcc-bin', type=Path, default=os.environ.get('SDCC_BIN'), help='SDCC 4.2.0 bin directory; otherwise PATH')
     ap.add_argument('--esp-bin', type=Path, default=os.environ.get('ESP_TC'), help='Xtensa ESP GCC bin directory; otherwise PATH')
+    ap.add_argument('--elf', type=Path, help='a built AUDIUS.ELF (res/AUDIUS.ELF) instead of building it')
     ap.add_argument('--out', type=Path, help='Separate output; keep the installed evidence build intact')
     ap.add_argument('--fifo-verify', action='store_true', help='Diagnostic readback before publishing FIFO')
     ap.add_argument('--fpga-only', action='store_true', help='No ESP ELF or direct FT handoff; requires FIFO verification')
@@ -59,7 +60,7 @@ def main():
         return path
     sdcc, sdas = compiler('sdcc'), compiler('sdasz80')
     from build_elf import build_elf
-    elf = build_elf(out/'esp-asset', args.esp_bin)
+    elf = args.elf.resolve() if args.elf else build_elf(out/'esp-asset', args.esp_bin)
     objs = []
     for name in ('crt0', 'jsrun') + (('readspi',) if args.read_ab else ()):
         obj = out / (name + '.rel')
@@ -91,7 +92,6 @@ def main():
         # Existing deterministic JSON/JPEG fixtures, not a live network test.
         sources += [ROOT/'build/fullft/json']
         for name in ('page70.bin', 'page72.bin'):
-            import shutil
             shutil.copy2(ROOT/'build/fullft/res'/name, out/'res'/name)
     blocks = [(int(p.stem[4:], 16), p.read_bytes()) for d in sources for p in sorted(d.glob('page*.bin'))]
     assert len({pg for pg, _ in blocks}) == len(blocks), 'Overlapping SPG resource pages'

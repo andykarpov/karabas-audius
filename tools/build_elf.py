@@ -22,6 +22,11 @@ def build_elf(out, toolchain=None):
     def run(*args):
         subprocess.run(list(map(str, args)), cwd=ROOT, check=True)
     src, obj, elf = ROOT/'esp-asset', out/'asset.o', out/'AUDIUS.ELF'
+    # another GCC builds another module (15.2: 96 bytes more code); only the one of 14.2.0 is tested
+    version = subprocess.run([tool('gcc'), '-dumpversion'], capture_output=True, text=True,
+                             check=True).stdout.strip()
+    if version != '14.2.0':
+        raise SystemExit(f'Xtensa GCC {version}: 14.2.0 wanted (--esp-bin or ESP_TC)')
     run(tool('gcc'), '-std=gnu11', '-fPIC', '-Os', '-ffunction-sections', '-fdata-sections',
         '-fno-builtin', '-I'+str(src), '-c', src/'asset.c', '-o', obj)
     run(tool('gcc'), '-nostdlib', '-fPIE', '-pie', '-Wl,--gc-sections', '-Wl,-T,'+str(src/'module.ld'),

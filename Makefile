@@ -1,6 +1,9 @@
-# karabas_audius: TS-Conf .spg (SDCC 4.2, sdasz80) + host tests.
-#   make            build/release/karabas_audius.spg (verified FIFO recovery, no UART)
+# karabas-audius: TS-Conf .spg (SDCC 4.2, sdasz80) + host tests.
+#   make            build/audius.spg (the release flags of REL_FLAGS: FIFO checks and recovery, no UART)
+#   make elf        res/AUDIUS.ELF from esp-asset/ (Xtensa GCC 14.2.0: ESP_TC=<its bin>)
+#   make release    the same spg by tools/build.py (build/release/karabas_audius.spg + manifest.json)
 #   make test       host tests (seconds)
+#   make ztest      the tests of the linked release Z80 code (tools/test_release.py; pip install z80==1.0.0)
 #   make emu        build/emu.png: the spg in unreal-ng TS-Conf + VDAC2, headless (emu-shot)
 #   make emujson    the parser on the Z80 in unreal-ng: a JSON (JSON=file, default a synthetic one)
 #                   in SPG pages instead of the ZiFi32 -> build/tj/emu.png
@@ -11,7 +14,9 @@ HOSTCC  ?= gcc
 ESP_TC  ?=
 VERSION := $(shell cat VERSION)
 B       ?= build
-CFLAGS  := -mz80 --std-sdcc11 --opt-code-size -Isrc -DAPP_VERSION=\"$(VERSION)\" $(EXTRA)
+# the flag set of the release of tools/build_bus_diag.py (--mode release): only this one is tested
+REL_FLAGS ?= -DAUDIO_BUS_DIAG -DAUDIO_RELEASE -DFT_FIFO_VERIFY -DFT_FIFO_READ5 -DFT_FIFO_REPAIR -DFT_FIFO_LOOP
+CFLAGS  := -mz80 --std-sdcc11 --opt-code-size -Isrc -DAPP_VERSION=\"$(VERSION)\" $(REL_FLAGS) $(EXTRA)
 LDFLAGS := -mz80 --no-std-crt0 --code-loc 0x0100 --data-loc 0x2000 -Wl-b_BANK1=0x14000 -Wl-b_BANK2=0x24000 -Wl-b_BANK3=0x34000
 
 # Memory map in src/bank.h: common code in window 0, banks of 32 KB at #4000-#BFFF.
@@ -29,8 +34,10 @@ $(B)/json.rel $(B)/audius.rel: BANKFLAGS += --opt-code-speed
 HOST_TESTS := kbd fmt ini cp hosts seek vis dlcache
 EMU_SD  ?= $(HOME)/.local/share/emu-shot/tsconf-sd.img
 
-all:
-	$(PY) tools/build.py --out $(B)/release $(if $(ESP_TC),--esp-bin "$(ESP_TC)")
+all: $(B)/audius.spg
+
+release:
+	$(PY) tools/build.py --out $(B)/release --elf res/AUDIUS.ELF
 
 $(B):
 	mkdir -p $(B)
@@ -66,13 +73,16 @@ $(B)/audius.spg: VERSION $(B)/pages.stamp tools/mkspg.py $(JSONSTAMP) $(B)/res.s
 	  $$(for f in $(B)/pages/page*.bin $(B)/res/page*.bin $(if $(JSONSTAMP),$(B)/json/page*.bin); do \
 	     p=$${f##*/page}; echo --block 0x$${p%.bin}:$$f; done)
 
-# the resources in their pages (src/main.c PG_*): the fonts (res/*.bin, `make fonts`)
-$(B)/esp-asset/AUDIUS.ELF: esp-asset/asset.c esp-asset/elf_services.h esp-asset/tjpgd_rom.h esp-asset/module.ld tools/build_elf.py | $(B)
+# the cover ELF of the ESP (esp-asset/), kept built in res/ as the fonts: GCC 14.2.0 gives the
+# tested one byte for byte (tools/build_elf.py checks the version)
+elf:
 	$(PY) tools/build_elf.py --out $(B)/esp-asset $(if $(ESP_TC),--esp-bin "$(ESP_TC)")
+	cp $(B)/esp-asset/AUDIUS.ELF res/AUDIUS.ELF
 
-$(B)/res.stamp: res/font14.bin res/font16.bin res/font20.bin res/font28.bin $(B)/esp-asset/AUDIUS.ELF tools/mkpages.py | $(B)
+# the resources in their pages (src/main.c PG_*): the cover ELF, the fonts (res/*.bin, `make fonts`)
+$(B)/res.stamp: res/font14.bin res/font16.bin res/font20.bin res/font28.bin res/AUDIUS.ELF tools/mkpages.py | $(B)
 	rm -rf $(B)/res
-	$(PY) tools/mkpages.py $(B)/res 50 $(B)/esp-asset/AUDIUS.ELF
+	$(PY) tools/mkpages.py $(B)/res 50 res/AUDIUS.ELF
 	$(PY) tools/mkpages.py $(B)/res 80 res/font16.bin
 	$(PY) tools/mkpages.py $(B)/res 84 res/font20.bin
 	$(PY) tools/mkpages.py $(B)/res 89 res/font28.bin
@@ -98,6 +108,10 @@ test: | $(B)
 	$(HOSTCC) -std=c11 -Wall -Wextra -O1 -o $(B)/audius_dump tests/host/audius_dump.c src/audius.c src/json.c
 	$(PY) -m unittest discover -s tests -p 'test_*.py'
 
+# the linked code of `make release` run on a Z80 model with a model of the FT812 / ESP (Python z80)
+ztest: release
+	AUDIUS_DIAG_BUILD=$(B)/release python3 -s -E tools/test_release.py
+
 emu: $(B)/audius.spg
 	emu-shot unreal --machine TSL-VDAC2 --sd $(EMU_SD) --file $(B)/audius.spg wait:6 shot:$(B)/emu.png
 
@@ -114,4 +128,4 @@ emujson:
 clean:
 	rm -rf build
 
-.PHONY: all test emu emujson fonts clean
+.PHONY: all release elf test ztest emu emujson fonts clean
