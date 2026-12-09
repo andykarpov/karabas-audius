@@ -33,7 +33,10 @@ Not affiliated with or endorsed by Audius. Licence: MIT.
   needs the build of 2026-12-02 or newer (`AUDIO_GET_VIS`); with an older one there is no analyzer.
   The build of 2026-12-06 or newer (release 2026.12.06-ft of Alex Korochinskiy) decodes the covers on
   the ESP and keeps the analyzer going while a list or a cover loads; with an older one the FT812
-  decodes the covers and the bars fall while something loads.
+  decodes the covers and the bars fall while something loads. The build 2026.12.08-xm-duration (Alex
+  Korochinskiy) loads the stream addresses and the covers in the background (async HTTP): the
+  analyzer and the keys (pause, volume, seek) work while they load; the list and the search still
+  load as before.
 - **Wi-Fi:** the app joins the network of `/zifi/gopher.ini` on SD card #1 or #2: section `[zifi32]`,
   keys `ssid=` and `password=`. The Gopher browser of karabas-go writes this file (F9 there). Without
   it, the app reads `/zifi/ZIFI.INI` of the ESP8266 ZiFi.
