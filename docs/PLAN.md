@@ -308,6 +308,14 @@ connection / 120 s, 0xB3 HTTP code, 0xB4 body. 2026.12.06-ft (828aa37) has no su
   `make ztest` (7 tests of the async path on his ESP model + test_release). To check on the board:
   on 2026.12.06-ft the fallback (as 1.5.0); on 2026.12.08-xm-duration the bars and the keys during
   cover / stream GETs, a list fetch and a cover ELF run while a GET is pending, a GET past 120 s.
+  Board (Mini G, 2026-12-09, our build of c056ba8, karabas-go #105): on 2026.12.06-ft list, sound,
+  covers, bars, Ctrl+Right as 1.5.0; on 2026.12.08 the bars and the time go on through the stream and
+  cover GETs (~13 draws a second with D, as 1.5.0), Ctrl+Right: sound in ~5 s, the cover a second
+  later; pause / resume at once; T (a list fetch) right after Ctrl+Right: the list in ~14 s (the screen
+  waits, synchronous as before), then the track plays with its cover. Gopher (karabas_gopher.spg):
+  pages and the background XM fine; one XM run, the first after an Audius session, was silent with
+  its time going on; not seen again in 3 runs (also Audius playing -> core reload -> Gopher). Not
+  checked: a GET past 120 s, Doom, ESPPLAY.
 
 ## Open
 
