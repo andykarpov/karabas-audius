@@ -55,6 +55,19 @@ options off (internal RAM for the ELF services). API / feature versions unchange
 Found while reading the older one (fd81db4): `set_status(ESP_ST_BUSY)` clears `is_busy`, so a command
 sent during a GET is run and its STATUS replaces the GET's (1.4.0 said "dropped"; it sent none).
 
+The firmware 2026.12.08-xm-duration of Korochinskiy (his `main` c056ba8: async HTTP 28a86cb, the
+duration of streamed tracker modules c056ba8; his `firmware/` holds 2026.12.07-smb-abi1 of 9e58954,
+without it, so we build it by his `tools/build_release.py`, `doc/http-async.md` there): an HTTP worker
+of its own, HTTP_ASYNC_INFO (0x33: R_STR = 1 for version 1), START
+(0x30, the URL of SET_URL, copied), POLL (0x31: R_STR 1 busy, 2 done with DATA_SIZE / HANDLE as
+HTTP_GET, 3 failed with the error at 0x0C), CANCEL (0x32). The job keeps its own state and answer,
+not STATUS: the other commands run meanwhile. START, POLL and CANCEL are run by the helper task
+(after a running HTTP_GET or RUN_FUNC3_API); one job, START while it runs or is being cancelled =
+0x81; a cancelled job stays CANCELLING until its blocking socket call returns (up to 30 s); a POLL
+after CANCEL may give state 3 with the code 1 (READY). Errors 0x81 URL / busy, 0xA0 memory, 0xB2
+connection / 120 s, 0xB3 HTTP code, 0xB4 body. 2026.12.06-ft (828aa37) has no such commands
+(0x30-0x33 are registers there): ESP_ERR_INV_COMMAND.
+
 ## Phases
 
 - **Ф1 skeleton** (done, branch f1-skeleton): the frame of karabas-gopher (crt0, banks, mkspg,
@@ -280,12 +293,38 @@ sent during a GET is run and its STATUS replaces the GET's (1.4.0 said "dropped"
   the ESP restart (F12 of the board resets the whole machine), Doom / ESPPLAY / Gopher on the new
   firmware. A cover fetch that fails keeps the placeholder for that track (as before).
 
+- **1.6.0, async HTTP of the background GETs** (branch esp-async-http): Alex Korochinskiy's change of
+  2026-12-08 (archive "1.5.0 + async HTTP", his commit: `src/zifi32.[ch]`, `tools/test_http_async.py`;
+  his CHANGELOG, release/ SPG, .gitattributes and README build notes for Windows not taken). With the
+  firmware 2026.12.08-xm-duration the stream and cover jobs (`net_job_*`) start by 0x30 and poll by
+  0x31 (one command a pass of the main loop, as AUDIO_GET_VIS); guard() does not wait and zf_busy()
+  is 0, so the spectrum, the player poll, stop / pause / volume / seek go on during the GET. A job
+  past 120 s, or a POLL that fails, is CANCELled (ours: the worker would refuse the next START);
+  an error byte of 1 is not READY (ours: the firmware gives it after a CANCEL). After a CANCEL the
+  next START fails for up to 30 s (the other mirrors of that cover too: TF_NOBIG until a list
+  fetch). Not converted: the list / search fetch (`net_fetch`,
+  HTTP_GET, synchronous) and the cover ELF; both may now run while a worker job is pending (before,
+  guard() waited for the GET). Older firmware: the HTTP_GET path of 1.5.0, unchanged. Checked:
+  `make ztest` (7 tests of the async path on his ESP model + test_release). To check on the board:
+  on 2026.12.06-ft the fallback (as 1.5.0); on 2026.12.08-xm-duration the bars and the keys during
+  cover / stream GETs, a list fetch and a cover ELF run while a GET is pending, a GET past 120 s.
+  Board (Mini G, 2026-12-09, our build of c056ba8, karabas-go #105): on 2026.12.06-ft list, sound,
+  covers, bars, Ctrl+Right as 1.5.0; on 2026.12.08 the bars and the time go on through the stream and
+  cover GETs (~13 draws a second with D, as 1.5.0), Ctrl+Right: sound in ~5 s, the cover a second
+  later; pause / resume at once; T (a list fetch) right after Ctrl+Right: the list in ~14 s (the screen
+  waits, synchronous as before), then the track plays with its cover. Gopher (karabas_gopher.spg):
+  pages and the background XM fine; one XM run, the first after an Audius session, was silent with
+  its time going on; not seen again in 3 runs (also Audius playing -> core reload -> Gopher). Not
+  checked: a GET past 120 s, Doom, ESPPLAY.
+
 ## Open
 
 - After an ESP restart (F12) the cover ELF is gone and the covers fail until the SPG starts again.
   Not worth a fix (2026-12-06): in the player the ESP restarts only by a crash (panic, watchdog,
   brownout), and then the Wi-Fi is gone too (no autoconnect).
 - The late STATUS of an abandoned GET (a patch of the ESP firmware, PR to Korochinskiy; to decide).
+  On 2026.12.08-xm-duration the background GETs go through the async worker and leave STATUS
+  alone; what follows still holds for the list fetch (HTTP_GET) and for the older firmware.
   The helper task of the ESP runs the network GETs and RUN_FUNC3_API one after the other; while a GET
   runs the dispatcher takes the next command (set_status(BUSY) frees `is_busy`), queues it and writes
   BUSY; the GET's set_status(READY) at its end then replaces that STATUS, and the Z80 takes it for

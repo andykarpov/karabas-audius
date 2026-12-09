@@ -22,8 +22,9 @@ uint8_t zf_join(const char *ssid, const char *pass) BANKED;   // ZF_OK when the 
 
 // GET of an http(s) URL (up to 1023 bytes) into a memory object of the ESP (PSRAM, up to 2 MB)
 uint8_t zf_http_get(const char *url, uint8_t *handle, uint32_t *size) BANKED;
-// the same GET in the background: start it, then poll (ZF_BUSY until it ends). Meanwhile every
-// other zf_ call waits for it first (another command would hide the GET's STATUS); zf_busy: 1 then
+// Background GET: start, then poll (ZF_BUSY until done). With async HTTP protocol v1,
+// other commands remain available; zf_busy reports only a legacy GET owning STATUS.
+// On older firmware other zf_ calls must first wait for the GET.
 uint8_t zf_get_start(const char *url) BANKED;
 uint8_t zf_get_poll(uint8_t *handle, uint32_t *size) BANKED;
 uint8_t zf_busy(void) BANKED;
