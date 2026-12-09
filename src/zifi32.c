@@ -41,6 +41,10 @@
 #define CMD_SET_URL      0x18
 #define CMD_GET_IP       0x19
 #define CMD_HTTP_GET     0x20
+#define CMD_HTTP_ASYNC_START  0x30
+#define CMD_HTTP_ASYNC_POLL   0x31
+#define CMD_HTTP_ASYNC_CANCEL 0x32
+#define CMD_HTTP_ASYNC_INFO   0x33
 #define CMD_READ_OBJECT  0xE2
 #define CMD_AUDIO_FLUSH  0x93
 #define CMD_AUDIO_PAUSE  0x94
@@ -75,6 +79,7 @@ static uint8_t asset_lib, asset_ok;
 // An older firmware runs a command sent during a GET (set_status(BUSY) frees its gate) and its
 // STATUS takes the place of the one of the GET; the ELF loads there but can not write RAM_G.
 static uint8_t fw_new;
+static uint8_t http_async;
 static uint8_t wait(uint16_t timeout, uint8_t also);
 static uint8_t result(uint8_t s);
 static uint8_t run(uint8_t c, uint16_t timeout);
@@ -374,11 +379,11 @@ static uint8_t run(uint8_t c, uint16_t timeout)
 
 uint8_t zf_last_status(void) BANKED { return last_status; }
 
-// ---- HTTP_GET in the background. While a GET runs the firmware runs another command too (its
+// ---- Legacy HTTP_GET fallback. While a GET runs the firmware runs another command too (its
 // set_status(BUSY) frees the gate) and that one's STATUS hides the GET's; BREAK does not stop a GET,
 // and the GET answers in R_HANDLE / R_SIZE: so
 // one GET at a time, and every other call first waits for it (guard) and keeps its answer for
-// zf_get_poll. The channel is free only when STATUS has left BUSY, whatever the Z80 gave up.
+// zf_get_poll. Async HTTP v1 instead has private worker state and leaves this channel free.
 static uint8_t g_busy;             // a GET runs
 static uint8_t g_done, g_s, g_h;   // its answer, not yet taken by zf_get_poll
 static uint32_t g_size;
@@ -397,12 +402,13 @@ static void guard(void)
 {
   uint16_t t;
   if (spi_guard) return;
+  if (http_async) return;           // HTTP worker never owns the command registers
   if (!g_busy) return;
   t = ticks - g_t0;
   collect(wait(t < G_TIMEOUT ? G_TIMEOUT - t : 0, 0xFF));
 }
 
-uint8_t zf_busy(void) BANKED { return g_busy; }
+uint8_t zf_busy(void) BANKED { return g_busy && !http_async; }
 uint8_t zf_vis_sideband(void) BANKED { return fw_new; }
 
 uint8_t zf_detect(zf_info_t *info) BANKED
@@ -430,6 +436,7 @@ uint8_t zf_detect(zf_info_t *info) BANKED
   }
   // last: its DATA_SIZE (0x03..0x06) is where GET_VER and GET_INFO_STR answered
   fw_new = !run(CMD_VFS_STATE, 50);
+  http_async = !run(CMD_HTTP_ASYNC_INFO, 50) && rd8(R_STR) == 1;
   return 1;
 }
 
@@ -516,9 +523,12 @@ uint8_t zf_http_get(const char *url, uint8_t *handle, uint32_t *size) BANKED
 uint8_t zf_get_start(const char *url) BANKED
 {
   uint8_t s;
+  if (http_async && g_busy) return ZF_BUSY;
   guard();
   if ((s = set_url(url))) return s;
-  cmd(CMD_HTTP_GET);
+  if (http_async) {
+    if ((s = run(CMD_HTTP_ASYNC_START, 50))) return s;
+  } else cmd(CMD_HTTP_GET);
   g_busy = 1;
   g_done = 0;
   g_t0 = ticks;
@@ -529,7 +539,22 @@ uint8_t zf_get_start(const char *url) BANKED
 uint8_t zf_get_poll(uint8_t *handle, uint32_t *size) BANKED
 {
   uint8_t s;
-  if (g_busy) {
+  if (http_async && g_busy) {
+    if ((s = run(CMD_HTTP_ASYNC_POLL, 50))) { g_busy = 0; return s; }
+    s = rd8(R_STR);
+    if (s == 1) {
+      if ((uint16_t)(ticks - g_t0) <= G_TIMEOUT) return ZF_BUSY;
+      run(CMD_HTTP_ASYNC_CANCEL, 50);
+      g_busy = 0;
+      return result(W_TIMEOUT);
+    }
+    g_busy = 0;
+    if (s != 2) return result(s == 3 ? rd8(0x0C) : 0x81);
+    *handle = rd8(R_HANDLE);
+    *size = rd32(R_SIZE);
+    return ZF_OK;
+  }
+  if (g_busy && !http_async) {
     s = rd8(R_STATUS);
     if (s == S_IDLE || s == S_BUSY) {
       if ((uint16_t)(ticks - g_t0) <= G_TIMEOUT) return ZF_BUSY;
@@ -582,7 +607,7 @@ uint8_t zf_audio_state(zf_audio_t *a) BANKED
 uint8_t zf_audio_vis(uint8_t *lv) BANKED
 {
   uint8_t c = CMD_AUDIO_VIS, s;
-  if (g_busy) {
+  if (g_busy && !http_async) {
     // an older firmware would run it and its STATUS would take the place of the GET's
     if (!fw_new) return ZF_BUSY;
     // the GET has ended (STATUS left BUSY): the firmware would run 0x9B as a command and its READY
