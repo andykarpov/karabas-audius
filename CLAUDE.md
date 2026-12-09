@@ -81,7 +81,7 @@ the Korochinskiy firmware shipped in karabas-go `firmware/esp32-s3`). The plan, 
   AUDIO_URL without seek when the ESP answers "no such command"; 1.3 polls AUDIO_GET_VIS (0x9B, PR #9)
   for the spectrum and shows none on an older firmware. Read LENGTH / POS (0x31 / 0x35)
   only after 0x9A was taken: an older firmware has other data there.
-- Async HTTP (firmware 2026.12.08-xm-duration): `zf_detect` probes HTTP_ASYNC_INFO 0x33 (R_STR = 1);
+- 1.6 async HTTP (firmware 2026.12.08-xm-duration, his `main` c056ba8): `zf_detect` probes HTTP_ASYNC_INFO 0x33 (R_STR = 1);
   then `zf_get_start` / `zf_get_poll` use START / POLL / CANCEL 0x30-0x32, STATUS stays free and
   `zf_busy()` is 0. Only the background jobs of net.c use it; `zf_http_get` (lists) is still the
   synchronous HTTP_GET. Every other firmware keeps the HTTP_GET path (`tools/test_http_async.py`).
