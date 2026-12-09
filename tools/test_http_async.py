@@ -13,6 +13,7 @@ class HttpBoard(Board):
         self.reply=1
         self.handle=0
         self.error=0xB2
+        self.poll_fail=False
 
     def output(self, port, value):
         tx=bytes(self.tx) if port & 255 == 0x77 and self.ctrl==0x13 and value!=0x13 else b''
@@ -26,6 +27,7 @@ class HttpBoard(Board):
                 self.esp[2]=self.reply
                 self.esp[3:7]=(25949).to_bytes(4,'little')
                 self.esp[11]=self.handle;self.esp[12]=self.error
+                if self.poll_fail: self.esp[1]=0x80
             elif cmd==0x9B: self.esp[16:36]=bytes(range(20))
         elif tx[:1]==b'\x07': self.esp[1]=1
 
@@ -76,6 +78,16 @@ class Tests(unittest.TestCase):
         a=base.SYMS['_ticks']
         b.cpu.memory[a:a+2]=(6500).to_bytes(2,'little')
         self.assertEqual(b.poll(),2);self.assertIn(0x32,b.commands)
+
+    def test_error_code_ready_is_not_ok(self):
+        b=HttpBoard().detect();b.start();b.reply=3;b.error=1
+        self.assertEqual(b.poll(),1)
+        self.assertEqual(b.call('_zf_busy'),0)
+
+    def test_poll_failure_cancels(self):
+        b=HttpBoard().detect();b.start();b.poll_fail=True
+        self.assertEqual(b.poll(),1);self.assertIn(0x32,b.commands)
+        b.poll_fail=False;b.start()
 
     def test_legacy_fallback(self):
         b=HttpBoard(False).detect();b.start()

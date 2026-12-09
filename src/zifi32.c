@@ -23,6 +23,7 @@
 #define R_SIZE    0x03         // DATA_SIZE (4)
 #define R_OFFSET  0x07         // DATA_OFFSET (4)
 #define R_HANDLE  0x0B
+#define R_HTTP_ERR 0x0C        // HTTP_ASYNC_POLL: the error of a failed job
 #define R_OWN_IP  0x30
 
 #define S_IDLE    0x00
@@ -540,7 +541,11 @@ uint8_t zf_get_poll(uint8_t *handle, uint32_t *size) BANKED
 {
   uint8_t s;
   if (http_async && g_busy) {
-    if ((s = run(CMD_HTTP_ASYNC_POLL, 50))) { g_busy = 0; return s; }
+    if ((s = run(CMD_HTTP_ASYNC_POLL, 50))) {
+      run(CMD_HTTP_ASYNC_CANCEL, 50);   // the worker may go on: free it for the next START
+      g_busy = 0;
+      return s;
+    }
     s = rd8(R_STR);
     if (s == 1) {
       if ((uint16_t)(ticks - g_t0) <= G_TIMEOUT) return ZF_BUSY;
@@ -549,7 +554,10 @@ uint8_t zf_get_poll(uint8_t *handle, uint32_t *size) BANKED
       return result(W_TIMEOUT);
     }
     g_busy = 0;
-    if (s != 2) return result(s == 3 ? rd8(0x0C) : 0x81);
+    if (s != 2) {
+      s = s == 3 ? rd8(R_HTTP_ERR) : 0x81;
+      return result(s == S_READY ? 0x81 : s);   // never ZF_OK without a handle
+    }
     *handle = rd8(R_HANDLE);
     *size = rd32(R_SIZE);
     return ZF_OK;

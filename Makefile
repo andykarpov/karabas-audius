@@ -3,7 +3,7 @@
 #   make elf        res/AUDIUS.ELF from esp-asset/ (Xtensa GCC 14.2.0: ESP_TC=<its bin>)
 #   make release    the same spg by tools/build.py (build/release/karabas_audius.spg + manifest.json)
 #   make test       host tests (seconds)
-#   make ztest      the tests of the linked release Z80 code (tools/test_release.py; pip install z80==1.0.0)
+#   make ztest      the tests of the linked release Z80 code (tools/test_release.py, test_http_async.py; pip install z80==1.0.0)
 #   make emu        build/emu.png: the spg in unreal-ng TS-Conf + VDAC2, headless (emu-shot)
 #   make emujson    the parser on the Z80 in unreal-ng: a JSON (JSON=file, default a synthetic one)
 #                   in SPG pages instead of the ZiFi32 -> build/tj/emu.png
@@ -111,6 +111,7 @@ test: | $(B)
 # the linked code of `make release` run on a Z80 model with a model of the FT812 / ESP (Python z80)
 ztest: release
 	AUDIUS_DIAG_BUILD=$(B)/release python3 -s -E tools/test_release.py
+	AUDIUS_DIAG_BUILD=$(B)/release python3 -s -E tools/test_http_async.py
 
 emu: $(B)/audius.spg
 	emu-shot unreal --machine TSL-VDAC2 --sd $(EMU_SD) --file $(B)/audius.spg wait:6 shot:$(B)/emu.png
